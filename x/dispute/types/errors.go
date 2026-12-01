@@ -28,4 +28,5 @@ var (
 	ErrVoteCountOverflow           = sdkerrors.Register(ModuleName, 19, "vote count overflow")
 	ErrWarningAggregateEvidence    = sdkerrors.Register(ModuleName, 20, "warning disputes cannot add aggregate reports as evidence")
 	ErrMinorAggregateEvidenceLimit = sdkerrors.Register(ModuleName, 21, "minor disputes can flag at most one aggregate report")
+	ErrUnclaimedStakeFeeRefund     = sdkerrors.Register(ModuleName, 24, "claim the fee refund from the expired dispute before paying from stake again")
 )

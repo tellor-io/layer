@@ -28,7 +28,7 @@ Claim voting rewards after a dispute is resolved. 2.5% of the total dispute fee 
 - `./layerd tx dispute claim-reward [dispute-id]`
 
 ### ProposeDispute
-Propose a dispute on a given microreport.  
+Propose a dispute on a given microreport. A dispute that expired unpaid does not block a new one on the same report.  
 - `./layerd tx dispute propose-dispute [disputed-reporter] [report-meta-id] [report-query-id] [dispute-category] [fee] [pay-from-bond]`
 
 ### Vote

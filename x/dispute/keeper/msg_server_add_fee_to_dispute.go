@@ -47,6 +47,17 @@ func (k msgServer) AddFeeToDispute(goCtx context.Context,
 		return nil, types.ErrDisputeFeeAlreadyMet
 	}
 
+	if msg.PayFromBond {
+		// stake fees are recorded per report, so an old refund must be claimed before paying again
+		unclaimed, err := k.Keeper.HasUnclaimedStakeFee(ctx, dispute.InitialEvidence, dispute.DisputeCategory, sender)
+		if err != nil {
+			return nil, err
+		}
+		if unclaimed {
+			return nil, types.ErrUnclaimedStakeFeeRefund
+		}
+	}
+
 	// validate fee amount
 	if dispute.FeeTotal.Add(msg.Amount.Amount).GT(dispute.SlashAmount) {
 		msg.Amount.Amount = dispute.SlashAmount.Sub(dispute.FeeTotal)
