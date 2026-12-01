@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 
 	layertypes "github.com/tellor-io/layer/types"
@@ -269,44 +270,9 @@ func (k Keeper) roundOnePayers(ctx sdk.Context, disputeID uint64) ([]roundPayer,
 // proportionalKeptAmounts splits collected across payers in proportion to what
 // they paid. Largest-remainder rounding makes the kept shares sum to collected.
 func proportionalKeptAmounts(paid []math.Int, paidTotal, collected math.Int) []math.Int {
-	type share struct {
-		amount    math.Int
-		remainder math.Int
-	}
-	shares := make([]share, len(paid))
-	distributed := math.ZeroInt()
-	for i, amount := range paid {
-		scaled := amount.Mul(collected)
-		shares[i] = share{
-			amount:    scaled.Quo(paidTotal),
-			remainder: scaled.Mod(paidTotal),
-		}
-		distributed = distributed.Add(shares[i].amount)
-	}
-
-	for dust := collected.Sub(distributed); dust.IsPositive(); dust = dust.Sub(math.OneInt()) {
-		best := -1
-		for i := range shares {
-			if !shares[i].remainder.IsPositive() {
-				continue
-			}
-			if best == -1 || shares[i].remainder.GT(shares[best].remainder) {
-				best = i
-			}
-		}
-		if best == -1 {
-			shares[0].amount = shares[0].amount.Add(dust)
-			break
-		}
-		shares[best].amount = shares[best].amount.Add(math.OneInt())
-		shares[best].remainder = math.ZeroInt()
-	}
-
-	out := make([]math.Int, len(shares))
-	for i, payerShare := range shares {
-		out[i] = payerShare.amount
-	}
-	return out
+	kept := slices.Clone(paid)
+	layertypes.AllocateByLargestRemainder(kept, paidTotal, collected)
+	return kept
 }
 
 func (k Keeper) ReturnFeetoStake(ctx context.Context, hashId []byte, feePayer sdk.AccAddress, remainingAmt math.Int) error {

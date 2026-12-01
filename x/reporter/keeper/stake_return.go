@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 
+	layertypes "github.com/tellor-io/layer/types"
 	"github.com/tellor-io/layer/x/reporter/types"
 
 	"cosmossdk.io/collections"
@@ -120,45 +121,12 @@ func proportionalReturnAmounts(origins []*types.TokenOriginInfo, total, returnTo
 	if len(origins) == 0 {
 		return nil
 	}
-
-	type share struct {
-		amount    math.Int
-		remainder math.Int
+	amounts := make([]math.Int, len(origins))
+	for i, origin := range origins {
+		amounts[i] = origin.Amount
 	}
-	shares := make([]share, len(origins))
-	distributed := math.ZeroInt()
-	for i, source := range origins {
-		scaled := source.Amount.Mul(returnTotal)
-		shares[i] = share{
-			amount:    scaled.Quo(total),
-			remainder: scaled.Mod(total),
-		}
-		distributed = distributed.Add(shares[i].amount)
-	}
-
-	for dust := returnTotal.Sub(distributed); dust.IsPositive(); dust = dust.Sub(math.OneInt()) {
-		best := -1
-		for i := range shares {
-			if !shares[i].remainder.IsPositive() {
-				continue
-			}
-			if best == -1 || shares[i].remainder.GT(shares[best].remainder) {
-				best = i
-			}
-		}
-		if best == -1 {
-			shares[0].amount = shares[0].amount.Add(dust)
-			break
-		}
-		shares[best].amount = shares[best].amount.Add(math.OneInt())
-		shares[best].remainder = math.ZeroInt()
-	}
-
-	out := make([]math.Int, len(shares))
-	for i, s := range shares {
-		out[i] = s.amount
-	}
-	return out
+	layertypes.AllocateByLargestRemainder(amounts, total, returnTotal)
+	return amounts
 }
 
 func (k Keeper) returnViaUnbonding(ctx context.Context, delAddr sdk.AccAddress, valAddr sdk.ValAddress, amount math.Int, enforceMaxEntries bool) error {
