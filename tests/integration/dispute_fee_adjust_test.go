@@ -766,7 +766,7 @@ func (s *IntegrationTestSuite) TestFullCollectionSkipsTrackerShortfall() {
 	s.Equal(disputetypes.Prevote, partial.DisputeStatus)
 	// Larger than feeRoundingDust. Full escrow skips that check and leaves the
 	// payer record at the requested fee; withdraw uses the shorter tracker.
-	s.adjustFromBondTracker(partial.HashId, bondPayer, math.NewInt(-150))
+	receiptBefore := s.adjustFromBondTracker(partial.HashId, bondPayer, math.NewInt(-150))
 	s.adjustDisputeModuleBalance(math.NewInt(-150))
 
 	_, err := keeper.NewMsgServerImpl(s.Setup.Disputekeeper).AddFeeToDispute(s.Setup.Ctx, &disputetypes.MsgAddFeeToDispute{
@@ -786,7 +786,9 @@ func (s *IntegrationTestSuite) TestFullCollectionSkipsTrackerShortfall() {
 	s.Equal(opening, s.payerInfo(major.DisputeId, bondPayer).Amount)
 	tracked, err := s.Setup.Reporterkeeper.FeePaidFromStakeByPayer(s.Setup.Ctx, major.HashId, bondPayer)
 	s.NoError(err)
-	s.True(opening.Sub(tracked.Total).GT(math.NewInt(100)))
+	s.Equal(receiptBefore, tracked)
+	_, adjusted := s.disputeEventAttr("dispute_fee_adjusted", major.DisputeId, "quote")
+	s.False(adjusted)
 
 	s.settleSupport(major, accountPayer, bondPayer)
 	left := s.moduleBalance().Sub(moduleBefore)
@@ -928,7 +930,9 @@ func (s *IntegrationTestSuite) TestFromBondPayerFundsTwiceThenResize() {
 	fx := s.newReportedStake()
 	accountPayer := sample.AccAddressBytes()
 	s.Setup.MintTokens(accountPayer, math.NewInt(300_000_000))
-	_, quote := s.fundMinorThenMajor(fx, accountPayer)
+	quote := fx.stake
+	collected := quote.MulRaw(3).QuoRaw(5)
+	s.leaveReporterSlashable(fx, collected)
 
 	bondPayer := sample.AccAddressBytes()
 	s.delegate(bondPayer, fx.vals[1], math.NewInt(50_000_000))
@@ -939,8 +943,8 @@ func (s *IntegrationTestSuite) TestFromBondPayerFundsTwiceThenResize() {
 	s.Equal(disputetypes.Prevote, partial.DisputeStatus)
 	firstTracked, err := s.Setup.Reporterkeeper.FeePaidFromStakeByPayer(s.Setup.Ctx, partial.HashId, bondPayer)
 	s.NoError(err)
-	s.True(firstTracked.Total.Sub(first).Abs().LTE(math.NewInt(2)))
-	s.NotEmpty(firstTracked.TokenOrigins)
+	s.Require().Equal(first, firstTracked.Total)
+	s.Require().Len(firstTracked.TokenOrigins, 1)
 
 	msgServer := keeper.NewMsgServerImpl(s.Setup.Disputekeeper)
 	_, err = msgServer.AddFeeToDispute(s.Setup.Ctx, &disputetypes.MsgAddFeeToDispute{
@@ -952,13 +956,16 @@ func (s *IntegrationTestSuite) TestFromBondPayerFundsTwiceThenResize() {
 	s.NoError(err)
 	secondTracked, err := s.Setup.Reporterkeeper.FeePaidFromStakeByPayer(s.Setup.Ctx, partial.HashId, bondPayer)
 	s.NoError(err)
-	s.True(secondTracked.Total.Sub(first.Add(second)).Abs().LTE(math.NewInt(4)))
-	s.Greater(len(secondTracked.TokenOrigins), len(firstTracked.TokenOrigins))
+	s.Require().Equal(first.Add(second), secondTracked.Total)
+	s.Require().Len(secondTracked.TokenOrigins, 2)
+	stakeBeforeFinish := s.stakeBalance(bondPayer, fx.vals[1])
+	cashBeforeFinish := s.Setup.Bankkeeper.GetBalance(s.Setup.Ctx, accountPayer, s.Setup.Denom).Amount
+	cashShare := quote.Sub(first.Add(second))
 
 	_, err = msgServer.AddFeeToDispute(s.Setup.Ctx, &disputetypes.MsgAddFeeToDispute{
 		Creator:     accountPayer.String(),
 		DisputeId:   partial.DisputeId,
-		Amount:      sdk.NewCoin(s.Setup.Denom, quote.Sub(first.Add(second))),
+		Amount:      sdk.NewCoin(s.Setup.Denom, cashShare),
 		PayFromBond: false,
 	})
 	s.NoError(err)
@@ -966,7 +973,7 @@ func (s *IntegrationTestSuite) TestFromBondPayerFundsTwiceThenResize() {
 	major, err := s.Setup.Disputekeeper.Disputes.Get(s.Setup.Ctx, partial.DisputeId)
 	s.NoError(err)
 	s.Equal(disputetypes.Voting, major.DisputeStatus)
-	s.True(major.SlashAmount.LT(quote))
+	s.Require().Equal(collected, major.SlashAmount)
 	s.Equal(major.SlashAmount, major.DisputeFee)
 	s.Equal(major.SlashAmount, major.FeeTotal)
 	bondInfo := s.payerInfo(major.DisputeId, bondPayer)
@@ -974,7 +981,22 @@ func (s *IntegrationTestSuite) TestFromBondPayerFundsTwiceThenResize() {
 	tracked, err := s.Setup.Reporterkeeper.FeePaidFromStakeByPayer(s.Setup.Ctx, major.HashId, bondPayer)
 	s.NoError(err)
 	s.Equal(bondInfo.Amount, tracked.Total)
-	s.Equal(major.SlashAmount, bondInfo.Amount.Add(s.payerInfo(major.DisputeId, accountPayer).Amount))
+	// At 60% recovery the two receipts for the same bonded origin retain
+	// 6 and 12 TRB. The completing cash payer immediately recovers 28 of 70 TRB.
+	bondKept := first.Add(second).MulRaw(3).QuoRaw(5)
+	cashKept := cashShare.MulRaw(3).QuoRaw(5)
+	s.Equal(bondKept, tracked.Total)
+	s.Require().Len(tracked.TokenOrigins, 2)
+	for i, amount := range []math.Int{second, first} {
+		origin := tracked.TokenOrigins[i]
+		s.Equal(bondPayer.Bytes(), origin.DelegatorAddress)
+		s.Equal(fx.vals[1].Bytes(), origin.ValidatorAddress)
+		s.Equal(amount.MulRaw(3).QuoRaw(5), origin.Amount)
+	}
+	s.Equal(cashKept, s.payerInfo(major.DisputeId, accountPayer).Amount)
+	s.Equal(cashBeforeFinish.Sub(cashKept), s.Setup.Bankkeeper.GetBalance(s.Setup.Ctx, accountPayer, s.Setup.Denom).Amount)
+	s.Equal(stakeBeforeFinish.Add(first).Add(second).Sub(bondKept), s.stakeBalance(bondPayer, fx.vals[1]))
+	s.Equal(collected.MulRaw(2), s.moduleBalance())
 }
 
 func (s *IntegrationTestSuite) TestResizedRoundTwoSettlementDrainsModule() {
