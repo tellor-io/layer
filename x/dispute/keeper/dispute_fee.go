@@ -49,6 +49,27 @@ func (k Keeper) PayDisputeFee(ctx sdk.Context, proposer sdk.AccAddress, fee sdk.
 	return nil
 }
 
+// A bonded offer can lose loya when staking converts shares back to tokens.
+func (k Keeper) payRoundOneContribution(ctx sdk.Context, payer sdk.AccAddress, offer sdk.Coin, fromBond bool, hashID []byte, minimum math.Int) (math.Int, error) {
+	if offer.Amount.LT(minimum) {
+		return math.Int{}, types.ErrContributionBelowMinimum.Wrapf("offered %s loya, need %s", offer.Amount, minimum)
+	}
+	if !fromBond {
+		return offer.Amount, k.PayFromAccount(ctx, payer, offer)
+	}
+	paid, err := k.reporterKeeper.FeeFromReporterStakeActual(ctx, payer, offer.Amount, hashID, true)
+	if err != nil {
+		return math.Int{}, err
+	}
+	if paid.IsNil() || !paid.IsPositive() || paid.GT(offer.Amount) {
+		return math.Int{}, fmt.Errorf("bonded contribution must collect between 1 and %s loya", offer.Amount)
+	}
+	if paid.LT(minimum) {
+		return math.Int{}, types.ErrContributionBelowMinimum.Wrapf("collected %s loya, need %s", paid, minimum)
+	}
+	return paid, nil
+}
+
 // return slashed tokens when reporter either wins dispute or dispute is invalid
 func (k Keeper) ReturnSlashedTokens(ctx context.Context, dispute types.Dispute, extraReturn math.Int) error {
 	bondedAmt, unbondedAmt, err := k.reporterKeeper.ReturnSlashedTokens(ctx, dispute.HashId, extraReturn)
