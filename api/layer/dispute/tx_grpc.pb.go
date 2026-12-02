@@ -19,13 +19,14 @@ import (
 const _ = grpc.SupportPackageIsVersion9
 
 const (
-	Msg_ProposeDispute_FullMethodName    = "/layer.dispute.Msg/ProposeDispute"
-	Msg_AddFeeToDispute_FullMethodName   = "/layer.dispute.Msg/AddFeeToDispute"
-	Msg_Vote_FullMethodName              = "/layer.dispute.Msg/Vote"
-	Msg_UpdateTeam_FullMethodName        = "/layer.dispute.Msg/UpdateTeam"
-	Msg_WithdrawFeeRefund_FullMethodName = "/layer.dispute.Msg/WithdrawFeeRefund"
-	Msg_AddEvidence_FullMethodName       = "/layer.dispute.Msg/AddEvidence"
-	Msg_ClaimReward_FullMethodName       = "/layer.dispute.Msg/ClaimReward"
+	Msg_ProposeDispute_FullMethodName          = "/layer.dispute.Msg/ProposeDispute"
+	Msg_AddFeeToDispute_FullMethodName         = "/layer.dispute.Msg/AddFeeToDispute"
+	Msg_Vote_FullMethodName                    = "/layer.dispute.Msg/Vote"
+	Msg_UpdateTeam_FullMethodName              = "/layer.dispute.Msg/UpdateTeam"
+	Msg_WithdrawFeeRefund_FullMethodName       = "/layer.dispute.Msg/WithdrawFeeRefund"
+	Msg_AddEvidence_FullMethodName             = "/layer.dispute.Msg/AddEvidence"
+	Msg_ClaimReward_FullMethodName             = "/layer.dispute.Msg/ClaimReward"
+	Msg_UpdateMaxRoundOnePayers_FullMethodName = "/layer.dispute.Msg/UpdateMaxRoundOnePayers"
 )
 
 // MsgClient is the client API for Msg service.
@@ -41,6 +42,7 @@ type MsgClient interface {
 	WithdrawFeeRefund(ctx context.Context, in *MsgWithdrawFeeRefund, opts ...grpc.CallOption) (*MsgWithdrawFeeRefundResponse, error)
 	AddEvidence(ctx context.Context, in *MsgAddEvidence, opts ...grpc.CallOption) (*MsgAddEvidenceResponse, error)
 	ClaimReward(ctx context.Context, in *MsgClaimReward, opts ...grpc.CallOption) (*MsgClaimRewardResponse, error)
+	UpdateMaxRoundOnePayers(ctx context.Context, in *MsgUpdateMaxRoundOnePayers, opts ...grpc.CallOption) (*MsgUpdateMaxRoundOnePayersResponse, error)
 }
 
 type msgClient struct {
@@ -121,6 +123,16 @@ func (c *msgClient) ClaimReward(ctx context.Context, in *MsgClaimReward, opts ..
 	return out, nil
 }
 
+func (c *msgClient) UpdateMaxRoundOnePayers(ctx context.Context, in *MsgUpdateMaxRoundOnePayers, opts ...grpc.CallOption) (*MsgUpdateMaxRoundOnePayersResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(MsgUpdateMaxRoundOnePayersResponse)
+	err := c.cc.Invoke(ctx, Msg_UpdateMaxRoundOnePayers_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // MsgServer is the server API for Msg service.
 // All implementations must embed UnimplementedMsgServer
 // for forward compatibility.
@@ -134,6 +146,7 @@ type MsgServer interface {
 	WithdrawFeeRefund(context.Context, *MsgWithdrawFeeRefund) (*MsgWithdrawFeeRefundResponse, error)
 	AddEvidence(context.Context, *MsgAddEvidence) (*MsgAddEvidenceResponse, error)
 	ClaimReward(context.Context, *MsgClaimReward) (*MsgClaimRewardResponse, error)
+	UpdateMaxRoundOnePayers(context.Context, *MsgUpdateMaxRoundOnePayers) (*MsgUpdateMaxRoundOnePayersResponse, error)
 	mustEmbedUnimplementedMsgServer()
 }
 
@@ -164,6 +177,9 @@ func (UnimplementedMsgServer) AddEvidence(context.Context, *MsgAddEvidence) (*Ms
 }
 func (UnimplementedMsgServer) ClaimReward(context.Context, *MsgClaimReward) (*MsgClaimRewardResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method ClaimReward not implemented")
+}
+func (UnimplementedMsgServer) UpdateMaxRoundOnePayers(context.Context, *MsgUpdateMaxRoundOnePayers) (*MsgUpdateMaxRoundOnePayersResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method UpdateMaxRoundOnePayers not implemented")
 }
 func (UnimplementedMsgServer) mustEmbedUnimplementedMsgServer() {}
 func (UnimplementedMsgServer) testEmbeddedByValue()             {}
@@ -312,6 +328,24 @@ func _Msg_ClaimReward_Handler(srv interface{}, ctx context.Context, dec func(int
 	return interceptor(ctx, in, info, handler)
 }
 
+func _Msg_UpdateMaxRoundOnePayers_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(MsgUpdateMaxRoundOnePayers)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(MsgServer).UpdateMaxRoundOnePayers(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: Msg_UpdateMaxRoundOnePayers_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(MsgServer).UpdateMaxRoundOnePayers(ctx, req.(*MsgUpdateMaxRoundOnePayers))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // Msg_ServiceDesc is the grpc.ServiceDesc for Msg service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -346,6 +380,10 @@ var Msg_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "ClaimReward",
 			Handler:    _Msg_ClaimReward_Handler,
+		},
+		{
+			MethodName: "UpdateMaxRoundOnePayers",
+			Handler:    _Msg_UpdateMaxRoundOnePayers_Handler,
 		},
 	},
 	Streams:  []grpc.StreamDesc{},

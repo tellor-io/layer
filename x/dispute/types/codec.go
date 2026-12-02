@@ -14,6 +14,7 @@ func RegisterCodec(cdc *codec.LegacyAmino) {
 	cdc.RegisterConcrete(&MsgWithdrawFeeRefund{}, "dispute/WithdrawFeeRefund", nil)
 	cdc.RegisterConcrete(&MsgClaimReward{}, "dispute/ClaimReward", nil)
 	cdc.RegisterConcrete(&MsgAddEvidence{}, "dispute/AddEvidence", nil)
+	cdc.RegisterConcrete(&MsgUpdateMaxRoundOnePayers{}, "dispute/UpdateMaxRoundOnePayers", nil)
 	// this line is used by starport scaffolding # 2
 }
 
@@ -23,6 +24,7 @@ func RegisterInterfaces(registry cdctypes.InterfaceRegistry) {
 		&MsgAddFeeToDispute{},
 		&MsgVote{},
 		&MsgUpdateTeam{},
+		&MsgUpdateMaxRoundOnePayers{},
 		&MsgWithdrawFeeRefund{},
 		&MsgClaimReward{},
 		&MsgAddEvidence{},

@@ -21,6 +21,7 @@ service Msg {
   rpc WithdrawFeeRefund(MsgWithdrawFeeRefund) returns (MsgWithdrawFeeRefundResponse);
   rpc AddEvidence(MsgAddEvidence) returns (MsgAddEvidenceResponse);
   rpc ClaimReward(MsgClaimReward) returns (MsgClaimRewardResponse);
+  rpc UpdateMaxRoundOnePayers(MsgUpdateMaxRoundOnePayers) returns (MsgUpdateMaxRoundOnePayersResponse);
 }
 
 message MsgAddEvidence {
@@ -88,3 +89,12 @@ message MsgClaimReward {
 }
 
 message MsgClaimRewardResponse {}
+
+// MsgUpdateMaxRoundOnePayers sets the payer limit for future disputes through governance.
+message MsgUpdateMaxRoundOnePayers {
+  option (cosmos.msg.v1.signer) = "authority";
+  string authority = 1;
+  uint64 max_round_one_payers = 2;
+}
+
+message MsgUpdateMaxRoundOnePayersResponse {}

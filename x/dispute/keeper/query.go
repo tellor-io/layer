@@ -77,6 +77,7 @@ func convertDisputeToStrings(d types.Dispute) types.DisputeStrings {
 		AdditionalEvidence: additionalEvidence,
 		VoterReward:        d.VoterReward,
 		PendingExecution:   d.PendingExecution,
+		MaxRoundOnePayers:  d.MaxRoundOnePayers,
 	}
 }
 
