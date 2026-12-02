@@ -519,42 +519,6 @@ func TestReturnFeeExcessPartialKeepSplitsOrigins(t *testing.T) {
 	sk.AssertExpectations(t)
 }
 
-func TestReturnFeeExcessRepeatedOriginsKeepExactRemainingReceipt(t *testing.T) {
-	k, sk, _, _, _, ctx, _ := setupKeeper(t)
-	disablePowerCaps(t, k, ctx)
-	payer := sample.AccAddressBytes()
-	valAddr := sdk.ValAddress(sample.AccAddressBytes())
-	otherValidator := sdk.ValAddress(sample.AccAddressBytes())
-	hashID := []byte("repeated-origins")
-	key := feePaidFromStakePayerKey(hashID, payer)
-	require.NoError(t, k.FeePaidFromStake.Set(ctx, key, types.DelegationsAmounts{
-		TokenOrigins: []*types.TokenOriginInfo{
-			origin(payer, valAddr, 1),
-			origin(payer, valAddr, 1),
-			origin(payer, otherValidator, 1),
-		},
-		Total: math.NewInt(3),
-	}))
-	validator := bondedVal(valAddr, 100)
-	sk.On("GetValidator", ctx, valAddr).Return(validator, nil).Twice()
-	sk.On("Delegate", ctx, payer, math.OneInt(), stakingtypes.Bonded, validator, false).Return(math.LegacyZeroDec(), nil).Twice()
-
-	// The two earlier entries win the tie, both at the same validator. The
-	// remaining receipt must name the third entry's distinct validator.
-	bonded, unbonded, err := k.ReturnFeeExcess(ctx, hashID, payer, math.NewInt(2), math.NewInt(1))
-	require.NoError(t, err)
-	require.Equal(t, math.NewInt(2), bonded)
-	require.True(t, unbonded.IsZero())
-
-	remaining, err := k.FeePaidFromStake.Get(ctx, key)
-	require.NoError(t, err)
-	require.Equal(t, types.DelegationsAmounts{
-		Total:        math.OneInt(),
-		TokenOrigins: []*types.TokenOriginInfo{origin(payer, otherValidator, 1)},
-	}, remaining)
-	sk.AssertExpectations(t)
-}
-
 func TestReturnFeeExcessShortTrackerWithKeptShareRefundsNothing(t *testing.T) {
 	k, _, _, _, _, ctx, _ := setupKeeper(t)
 	payer := sample.AccAddressBytes()

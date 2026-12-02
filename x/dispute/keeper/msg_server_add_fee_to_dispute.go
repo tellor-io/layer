@@ -87,7 +87,7 @@ func (k msgServer) AddFeeToDispute(goCtx context.Context,
 		}
 		minimum = math.MinInt(floor, remaining)
 	}
-	paid, err := k.payRoundOneContribution(ctx, sender, offer, msg.PayFromBond, dispute.HashId, minimum)
+	paid, err := k.payRoundOneContribution(ctx, sender, offer, msg.PayFromBond, &dispute, minimum)
 	if err != nil {
 		return nil, err
 	}
@@ -126,4 +126,25 @@ func (k msgServer) AddFeeToDispute(goCtx context.Context,
 		),
 	})
 	return &types.MsgAddFeeToDisputeResponse{}, nil
+}
+
+// A bonded offer can lose loya when staking converts shares back to tokens.
+func (k Keeper) payRoundOneContribution(ctx sdk.Context, payer sdk.AccAddress, offer sdk.Coin, fromBond bool, dispute *types.Dispute, minimum math.Int) (math.Int, error) {
+	if offer.Amount.LT(minimum) {
+		return math.Int{}, types.ErrContributionBelowMinimum.Wrapf("offered %s loya, need %s", offer.Amount, minimum)
+	}
+	if !fromBond || dispute.MaxRoundOnePayers == 0 {
+		return offer.Amount, k.PayDisputeFee(ctx, payer, offer, fromBond, dispute.HashId, true)
+	}
+	paid, err := k.reporterKeeper.FeeFromReporterStakeActual(ctx, payer, offer.Amount, dispute.HashId, true)
+	if err != nil {
+		return math.Int{}, err
+	}
+	if paid.IsNil() || !paid.IsPositive() || paid.GT(offer.Amount) {
+		return math.Int{}, fmt.Errorf("bonded contribution must collect between 1 and %s loya", offer.Amount)
+	}
+	if paid.LT(minimum) {
+		return math.Int{}, types.ErrContributionBelowMinimum.Wrapf("collected %s loya, need %s", paid, minimum)
+	}
+	return paid, nil
 }

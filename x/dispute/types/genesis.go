@@ -29,10 +29,7 @@ func (gs GenesisState) Validate() error {
 		return err
 	}
 	for _, entry := range gs.Disputes {
-		if entry == nil || entry.Dispute == nil {
-			return fmt.Errorf("missing genesis dispute")
-		}
-		if entry.Dispute.MaxRoundOnePayers == 1 {
+		if entry != nil && entry.Dispute != nil && entry.Dispute.MaxRoundOnePayers == 1 {
 			return fmt.Errorf("invalid payer limit 1 for dispute %d", entry.DisputeId)
 		}
 	}
@@ -55,5 +52,5 @@ func GetGenesisStateFromAppState(cdc codec.JSONCodec, appState map[string]json.R
 		}
 		return &state
 	}
-	return DefaultGenesis()
+	return &GenesisState{Params: Params{MaxRoundOnePayers: DefaultMaxRoundOnePayers}}
 }

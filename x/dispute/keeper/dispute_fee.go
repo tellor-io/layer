@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"slices"
 	"strconv"
 
 	layertypes "github.com/tellor-io/layer/types"
@@ -48,27 +47,6 @@ func (k Keeper) PayDisputeFee(ctx sdk.Context, proposer sdk.AccAddress, fee sdk.
 		}
 	}
 	return nil
-}
-
-// A bonded offer can lose loya when staking converts shares back to tokens.
-func (k Keeper) payRoundOneContribution(ctx sdk.Context, payer sdk.AccAddress, offer sdk.Coin, fromBond bool, hashID []byte, minimum math.Int) (math.Int, error) {
-	if offer.Amount.LT(minimum) {
-		return math.Int{}, types.ErrContributionBelowMinimum.Wrapf("offered %s loya, need %s", offer.Amount, minimum)
-	}
-	if !fromBond {
-		return offer.Amount, k.PayFromAccount(ctx, payer, offer)
-	}
-	paid, err := k.reporterKeeper.FeeFromReporterStakeActual(ctx, payer, offer.Amount, hashID, true)
-	if err != nil {
-		return math.Int{}, err
-	}
-	if paid.IsNil() || !paid.IsPositive() || paid.GT(offer.Amount) {
-		return math.Int{}, fmt.Errorf("bonded contribution must collect between 1 and %s loya", offer.Amount)
-	}
-	if paid.LT(minimum) {
-		return math.Int{}, types.ErrContributionBelowMinimum.Wrapf("collected %s loya, need %s", paid, minimum)
-	}
-	return paid, nil
 }
 
 // return slashed tokens when reporter either wins dispute or dispute is invalid
@@ -270,9 +248,44 @@ func (k Keeper) roundOnePayers(ctx sdk.Context, disputeID uint64) ([]roundPayer,
 // proportionalKeptAmounts splits collected across payers in proportion to what
 // they paid. Largest-remainder rounding makes the kept shares sum to collected.
 func proportionalKeptAmounts(paid []math.Int, paidTotal, collected math.Int) []math.Int {
-	kept := slices.Clone(paid)
-	layertypes.AllocateByLargestRemainder(kept, paidTotal, collected)
-	return kept
+	type share struct {
+		amount    math.Int
+		remainder math.Int
+	}
+	shares := make([]share, len(paid))
+	distributed := math.ZeroInt()
+	for i, amount := range paid {
+		scaled := amount.Mul(collected)
+		shares[i] = share{
+			amount:    scaled.Quo(paidTotal),
+			remainder: scaled.Mod(paidTotal),
+		}
+		distributed = distributed.Add(shares[i].amount)
+	}
+
+	for dust := collected.Sub(distributed); dust.IsPositive(); dust = dust.Sub(math.OneInt()) {
+		best := -1
+		for i := range shares {
+			if !shares[i].remainder.IsPositive() {
+				continue
+			}
+			if best == -1 || shares[i].remainder.GT(shares[best].remainder) {
+				best = i
+			}
+		}
+		if best == -1 {
+			shares[0].amount = shares[0].amount.Add(dust)
+			break
+		}
+		shares[best].amount = shares[best].amount.Add(math.OneInt())
+		shares[best].remainder = math.ZeroInt()
+	}
+
+	out := make([]math.Int, len(shares))
+	for i, payerShare := range shares {
+		out[i] = payerShare.amount
+	}
+	return out
 }
 
 func (k Keeper) ReturnFeetoStake(ctx context.Context, hashId []byte, feePayer sdk.AccAddress, remainingAmt math.Int) error {

@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 
-	layertypes "github.com/tellor-io/layer/types"
 	"github.com/tellor-io/layer/x/reporter/types"
 
 	"cosmossdk.io/collections"
@@ -69,22 +68,14 @@ func (k Keeper) ReturnSlashedTokens(ctx context.Context, hashId []byte, extraRet
 }
 
 func (k Keeper) returnOrigins(ctx context.Context, origins []*types.TokenOriginInfo, total, returnAmt math.Int, policy stakeReturnPolicy) (bonded, unbonded math.Int, err error) {
-	return k.returnOriginAmounts(ctx, origins, originReturnAmounts(origins, total, returnAmt), policy)
-}
-
-// returnOriginAmounts applies a previously calculated split to each origin.
-// Refund callers use this to keep the stake return and remaining receipt
-// backed by the same deterministic allocation.
-func (k Keeper) returnOriginAmounts(ctx context.Context, origins []*types.TokenOriginInfo, amounts []math.Int, policy stakeReturnPolicy) (bonded, unbonded math.Int, err error) {
-	if len(origins) != len(amounts) {
-		return math.ZeroInt(), math.ZeroInt(), fmt.Errorf("origin return split does not match origin count")
-	}
 	bonded = math.ZeroInt()
 	unbonded = math.ZeroInt()
 	maxShare, maxReporterShare, err := k.maxPowerShares(ctx)
 	if err != nil {
 		return math.ZeroInt(), math.ZeroInt(), err
 	}
+
+	returnAmounts := originReturnAmounts(origins, total, returnAmt)
 
 	projectedBondedDelta := math.ZeroInt()
 	for i, source := range origins {
@@ -94,7 +85,7 @@ func (k Keeper) returnOriginAmounts(ctx context.Context, origins []*types.TokenO
 			stakeReturnRequest{
 				delAddr:              sdk.AccAddress(source.DelegatorAddress),
 				overflowValAddr:      valAddr,
-				amount:               amounts[i],
+				amount:               returnAmounts[i],
 				maxValidatorShare:    maxShare,
 				maxReporterShare:     maxReporterShare,
 				projectedBondedDelta: projectedBondedDelta,
@@ -129,12 +120,45 @@ func proportionalReturnAmounts(origins []*types.TokenOriginInfo, total, returnTo
 	if len(origins) == 0 {
 		return nil
 	}
-	amounts := make([]math.Int, len(origins))
-	for i, origin := range origins {
-		amounts[i] = origin.Amount
+
+	type share struct {
+		amount    math.Int
+		remainder math.Int
 	}
-	layertypes.AllocateByLargestRemainder(amounts, total, returnTotal)
-	return amounts
+	shares := make([]share, len(origins))
+	distributed := math.ZeroInt()
+	for i, source := range origins {
+		scaled := source.Amount.Mul(returnTotal)
+		shares[i] = share{
+			amount:    scaled.Quo(total),
+			remainder: scaled.Mod(total),
+		}
+		distributed = distributed.Add(shares[i].amount)
+	}
+
+	for dust := returnTotal.Sub(distributed); dust.IsPositive(); dust = dust.Sub(math.OneInt()) {
+		best := -1
+		for i := range shares {
+			if !shares[i].remainder.IsPositive() {
+				continue
+			}
+			if best == -1 || shares[i].remainder.GT(shares[best].remainder) {
+				best = i
+			}
+		}
+		if best == -1 {
+			shares[0].amount = shares[0].amount.Add(dust)
+			break
+		}
+		shares[best].amount = shares[best].amount.Add(math.OneInt())
+		shares[best].remainder = math.ZeroInt()
+	}
+
+	out := make([]math.Int, len(shares))
+	for i, s := range shares {
+		out[i] = s.amount
+	}
+	return out
 }
 
 func (k Keeper) returnViaUnbonding(ctx context.Context, delAddr sdk.AccAddress, valAddr sdk.ValAddress, amount math.Int, enforceMaxEntries bool) error {
@@ -412,8 +436,11 @@ func (k Keeper) ReturnFeeExcess(ctx context.Context, hashId []byte, payer sdk.Ac
 		return math.ZeroInt(), math.ZeroInt(), nil
 	}
 	amounts := originReturnAmounts(tracked.TokenOrigins, tracked.Total, returnAmt)
+	if len(amounts) != len(tracked.TokenOrigins) {
+		return math.ZeroInt(), math.ZeroInt(), fmt.Errorf("fee excess return split does not match tracker origins")
+	}
 
-	bondedReturn, unbondedReturn, err := k.returnOriginAmounts(ctx, tracked.TokenOrigins, amounts, feeExcessReturnPolicy)
+	bondedReturn, unbondedReturn, err := k.returnOrigins(ctx, tracked.TokenOrigins, tracked.Total, returnAmt, feeExcessReturnPolicy)
 	if err != nil {
 		return math.ZeroInt(), math.ZeroInt(), err
 	}

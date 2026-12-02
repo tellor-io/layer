@@ -5,6 +5,7 @@ import (
 	layertypes "github.com/tellor-io/layer/types"
 	"github.com/tellor-io/layer/x/dispute/keeper"
 	"github.com/tellor-io/layer/x/dispute/types"
+	reportertypes "github.com/tellor-io/layer/x/reporter/types"
 
 	"cosmossdk.io/math"
 
@@ -98,15 +99,23 @@ func (s *IntegrationTestSuite) TestLegacyPayerLimitMigration() {
 	s.Equal(team, params.TeamAddress)
 	s.Equal(uint64(100), params.MaxRoundOnePayers)
 
-	// An already-open dispute can still accept a small payment from a new payer.
+	// Legacy disputes accept small top-ups and credit the offered amount even
+	// when staking rounds down the tokens collected.
 	newcomer := sample.AccAddressBytes()
-	s.Setup.MintTokens(newcomer, math.OneInt())
+	selector := sample.AccAddressBytes()
+	s.delegate(newcomer, fx.vals[1], math.NewInt(2))
+	s.registerSelfReporter(newcomer)
+	s.delegate(selector, fx.vals[1], math.NewInt(2))
+	s.Require().NoError(s.Setup.Reporterkeeper.Selectors.Set(ctx, selector, reportertypes.NewSelection(newcomer, 1)))
 	_, err = keeper.NewMsgServerImpl(k).AddFeeToDispute(ctx, &types.MsgAddFeeToDispute{
-		Creator: newcomer.String(), DisputeId: d.DisputeId, Amount: sdk.NewCoin(s.Setup.Denom, math.OneInt()),
+		Creator: newcomer.String(), DisputeId: d.DisputeId, Amount: sdk.NewCoin(s.Setup.Denom, math.NewInt(3)), PayFromBond: true,
 	})
 	s.Require().NoError(err)
+	receipt, err := s.Setup.Reporterkeeper.FeePaidFromStakeByPayer(ctx, d.HashId, newcomer)
+	s.Require().NoError(err)
+	s.Equal(math.NewInt(2), receipt.Total)
 	stored, err := k.Disputes.Get(ctx, d.DisputeId)
 	s.Require().NoError(err)
 	s.Zero(stored.MaxRoundOnePayers)
-	s.Equal(d.FeeTotal.AddRaw(1), stored.FeeTotal)
+	s.Equal(d.FeeTotal.AddRaw(3), stored.FeeTotal)
 }
