@@ -1,6 +1,7 @@
 package integration_test
 
 import (
+	v620 "github.com/tellor-io/layer/app/upgrades/v6.2.0"
 	"github.com/tellor-io/layer/testutil/sample"
 	layertypes "github.com/tellor-io/layer/types"
 	"github.com/tellor-io/layer/x/dispute/keeper"
@@ -8,6 +9,7 @@ import (
 	reportertypes "github.com/tellor-io/layer/x/reporter/types"
 
 	"cosmossdk.io/math"
+	upgradetypes "cosmossdk.io/x/upgrade/types"
 
 	sdk "github.com/cosmos/cosmos-sdk/types"
 	authtypes "github.com/cosmos/cosmos-sdk/x/auth/types"
@@ -93,11 +95,28 @@ func (s *IntegrationTestSuite) TestLegacyPayerLimitMigration() {
 	s.Require().NoError(k.Disputes.Set(ctx, d.DisputeId, d))
 	team := sample.AccAddressBytes().Bytes()
 	s.Require().NoError(k.Params.Set(ctx, types.Params{TeamAddress: team}))
-	s.Require().NoError(keeper.NewMigrator(k).Migrate1to2(ctx))
+
+	mm := s.Setup.App.ModuleManager
+	handler := v620.CreateUpgradeHandler(mm, s.Setup.App.Configurator(), k)
+	plan := upgradetypes.Plan{Name: v620.UpgradeName}
+	vm := mm.GetVersionMap()
+	s.Require().Equal(uint64(1), vm[types.ModuleName])
+	updated, err := handler(ctx, plan, vm)
+	s.Require().NoError(err)
+	s.Require().Equal(uint64(1), updated[types.ModuleName])
 	params, err := k.Params.Get(ctx)
 	s.Require().NoError(err)
 	s.Equal(team, params.TeamAddress)
 	s.Equal(uint64(100), params.MaxRoundOnePayers)
+
+	params.MaxRoundOnePayers = 7
+	s.Require().NoError(k.Params.Set(ctx, params))
+	_, err = handler(ctx, plan, updated)
+	s.Require().NoError(err)
+	params, err = k.Params.Get(ctx)
+	s.Require().NoError(err)
+	s.Equal(team, params.TeamAddress)
+	s.Equal(uint64(7), params.MaxRoundOnePayers)
 
 	// Legacy disputes accept small top-ups and credit the offered amount even
 	// when staking rounds down the tokens collected.

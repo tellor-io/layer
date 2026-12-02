@@ -36,21 +36,13 @@ func (gs GenesisState) Validate() error {
 	return nil
 }
 
-// DecodeGenesis supplies the new parameter when reading older genesis JSON.
-// An explicitly encoded zero is still rejected by Validate.
-func DecodeGenesis(cdc codec.JSONCodec, bz json.RawMessage) (GenesisState, error) {
-	state := GenesisState{Params: Params{MaxRoundOnePayers: DefaultMaxRoundOnePayers}}
-	err := cdc.UnmarshalJSON(bz, &state)
-	return state, err
-}
-
 func GetGenesisStateFromAppState(cdc codec.JSONCodec, appState map[string]json.RawMessage) *GenesisState {
-	if bz := appState[ModuleName]; bz != nil {
-		state, err := DecodeGenesis(cdc, bz)
-		if err != nil {
-			panic(err)
-		}
-		return &state
+	var genesisState GenesisState
+	genesisState.Params.MaxRoundOnePayers = DefaultMaxRoundOnePayers
+
+	if appState[ModuleName] != nil {
+		cdc.MustUnmarshalJSON(appState[ModuleName], &genesisState)
 	}
-	return &GenesisState{Params: Params{MaxRoundOnePayers: DefaultMaxRoundOnePayers}}
+
+	return &genesisState
 }
