@@ -3,6 +3,7 @@ package keeper
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strconv"
 
 	layer "github.com/tellor-io/layer/types"
@@ -13,6 +14,21 @@ import (
 
 	sdk "github.com/cosmos/cosmos-sdk/types"
 )
+
+// A positive opening payment leaves room for at most maxPayers-2 new partial
+// payers at this floor, plus one distinct finisher.
+func roundOneMinimumContribution(quote math.Int, maxPayers uint64) (math.Int, error) {
+	if maxPayers == 0 { // Dispute opened before the limit was introduced.
+		return math.ZeroInt(), nil
+	}
+	if maxPayers < 2 {
+		return math.Int{}, fmt.Errorf("invalid round-one payer limit %d", maxPayers)
+	}
+	// The caller has a positive outstanding quote. Subtract before division
+	// to round up without overflowing a large quote or narrowing maxPayers.
+	divisor := math.NewIntFromUint64(maxPayers - 1)
+	return quote.SubRaw(1).Quo(divisor).AddRaw(1), nil
+}
 
 // Contribute to the first round payment of a proposed dispute if the proposer did not pay the full fee.
 func (k msgServer) AddFeeToDispute(goCtx context.Context,
@@ -47,47 +63,42 @@ func (k msgServer) AddFeeToDispute(goCtx context.Context,
 		return nil, types.ErrDisputeFeeAlreadyMet
 	}
 
-	// validate fee amount
-	if dispute.FeeTotal.Add(msg.Amount.Amount).GT(dispute.SlashAmount) {
-		msg.Amount.Amount = dispute.SlashAmount.Sub(dispute.FeeTotal)
+	payerKey := collections.Join(dispute.DisputeId, sender.Bytes())
+	payer, err := k.DisputeFeePayer.Get(ctx, payerKey)
+	isNewPayer := errors.Is(err, collections.ErrNotFound)
+	if isNewPayer {
+		payer = types.PayerInfo{Amount: math.ZeroInt(), FromBond: msg.PayFromBond}
+	} else if err != nil {
+		return nil, err
+	} else if payer.FromBond != msg.PayFromBond {
+		return nil, errors.New("PayFromBond must match previously paid fee origin")
 	}
 
-	// Pay fee - isFirstRound is true since later rounds must be paid on creation
-	if err := k.Keeper.PayDisputeFee(ctx, sender, msg.Amount, msg.PayFromBond, dispute.HashId, true); err != nil {
-		return nil, err
+	remaining := dispute.SlashAmount.Sub(dispute.FeeTotal)
+	offer := msg.Amount
+	if offer.Amount.GT(remaining) {
+		offer.Amount = remaining
 	}
-	// Don't take payment more than slash amount
-	fee := dispute.SlashAmount.Sub(dispute.FeeTotal)
-	if msg.Amount.Amount.GT(fee) {
-		msg.Amount.Amount = fee
-	}
-	// accumulate the amount in DisputeFeePayer for multiple fee additions while ensuring the FromBond value remains consistent to prevent refund misallocation
-	payer, err := k.Keeper.DisputeFeePayer.Get(ctx, collections.Join(dispute.DisputeId, sender.Bytes()))
-	// if payer does not exist, set it
-	if err != nil {
-		if errors.Is(err, collections.ErrNotFound) {
-			payer = types.PayerInfo{
-				Amount:   msg.Amount.Amount,
-				FromBond: msg.PayFromBond,
-			}
-		} else {
+	minimum := math.ZeroInt()
+	if isNewPayer {
+		floor, err := roundOneMinimumContribution(dispute.SlashAmount, dispute.MaxRoundOnePayers)
+		if err != nil {
 			return nil, err
 		}
-		// if no error, payer has already contributed to dispute fee and msg amount needs added
-	} else {
-		// if payer exists and msg.PayFromBond matches what is stored, add current msg amount to payer amount
-		if payer.FromBond != msg.PayFromBond {
-			return nil, errors.New("PayFromBond must match previously paid fee origin")
-		}
-		payer.Amount = payer.Amount.Add(msg.Amount.Amount)
+		minimum = math.MinInt(floor, remaining)
 	}
+	paid, err := k.payRoundOneContribution(ctx, sender, offer, msg.PayFromBond, &dispute, minimum)
+	if err != nil {
+		return nil, err
+	}
+	payer.Amount = payer.Amount.Add(paid)
 
 	// set the updated or new payer information
-	if err := k.Keeper.DisputeFeePayer.Set(ctx, collections.Join(dispute.DisputeId, sender.Bytes()), payer); err != nil {
+	if err := k.Keeper.DisputeFeePayer.Set(ctx, payerKey, payer); err != nil {
 		return nil, err
 	}
 
-	dispute.FeeTotal = dispute.FeeTotal.Add(msg.Amount.Amount)
+	dispute.FeeTotal = dispute.FeeTotal.Add(paid)
 	if dispute.FeeTotal.Equal(dispute.SlashAmount) {
 		if err := k.Keeper.SlashAndJailReporter(ctx, dispute.InitialEvidence, dispute.DisputeCategory, dispute.HashId); err != nil {
 			return nil, err
@@ -110,9 +121,30 @@ func (k msgServer) AddFeeToDispute(goCtx context.Context,
 			"fee_added_to_dispute",
 			sdk.NewAttribute("payer", msg.Creator),
 			sdk.NewAttribute("dispute_id", strconv.FormatUint(dispute.DisputeId, 10)),
-			sdk.NewAttribute("amount", msg.Amount.Amount.String()),
+			sdk.NewAttribute("amount", paid.String()),
 			sdk.NewAttribute("paid_from_bond", strconv.FormatBool(msg.PayFromBond)),
 		),
 	})
 	return &types.MsgAddFeeToDisputeResponse{}, nil
+}
+
+// A bonded offer can lose loya when staking converts shares back to tokens.
+func (k Keeper) payRoundOneContribution(ctx sdk.Context, payer sdk.AccAddress, offer sdk.Coin, fromBond bool, dispute *types.Dispute, minimum math.Int) (math.Int, error) {
+	if offer.Amount.LT(minimum) {
+		return math.Int{}, types.ErrContributionBelowMinimum.Wrapf("offered %s loya, need %s", offer.Amount, minimum)
+	}
+	if !fromBond || dispute.MaxRoundOnePayers == 0 {
+		return offer.Amount, k.PayDisputeFee(ctx, payer, offer, fromBond, dispute.HashId, true)
+	}
+	paid, err := k.reporterKeeper.FeeFromReporterStakeActual(ctx, payer, offer.Amount, dispute.HashId, true)
+	if err != nil {
+		return math.Int{}, err
+	}
+	if paid.IsNil() || !paid.IsPositive() || paid.GT(offer.Amount) {
+		return math.Int{}, fmt.Errorf("bonded contribution must collect between 1 and %s loya", offer.Amount)
+	}
+	if paid.LT(minimum) {
+		return math.Int{}, types.ErrContributionBelowMinimum.Wrapf("collected %s loya, need %s", paid, minimum)
+	}
+	return paid, nil
 }

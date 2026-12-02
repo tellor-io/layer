@@ -99,6 +99,10 @@ func (am AppModule) AutoCLIOptions() *autocliv1.ModuleOptions {
 					PositionalArgs: []*autocliv1.PositionalArgDescriptor{{ProtoField: "payer_address"}, {ProtoField: "id"}},
 				},
 				{
+					RpcMethod: "UpdateMaxRoundOnePayers",
+					Skip:      true, // submitted through governance
+				},
+				{
 					RpcMethod:      "UpdateTeam",
 					Use:            "update-team [new-team-address]",
 					Short:          "Execute the UpdateTeam RPC method",
