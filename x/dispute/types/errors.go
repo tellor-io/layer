@@ -30,4 +30,5 @@ var (
 	ErrMinorAggregateEvidenceLimit = sdkerrors.Register(ModuleName, 21, "minor disputes can flag at most one aggregate report")
 	ErrEvidenceReportDoesNotExist  = sdkerrors.Register(ModuleName, 22, "evidence report does not exist")
 	ErrDisputeFeeNotPaid           = sdkerrors.Register(ModuleName, 23, "evidence can only be added once the dispute fee is fully paid")
+	ErrContributionBelowMinimum    = sdkerrors.Register(ModuleName, 24, "new round-one payer contribution below minimum")
 )

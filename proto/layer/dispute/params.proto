@@ -10,4 +10,6 @@ option go_package = "github.com/tellor-io/layer/x/dispute/types";
 message Params {
   option (gogoproto.goproto_stringer) = false;
   bytes team_address = 1;
+  // Maximum distinct round-one payers for a newly opened dispute, including proposer and finisher.
+  uint64 max_round_one_payers = 2;
 }
