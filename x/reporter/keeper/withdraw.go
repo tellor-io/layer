@@ -516,7 +516,8 @@ func (k Keeper) MoveTokensFromValidator(ctx context.Context, validator stakingty
 	switch {
 	case validator.IsBonded():
 		fromPool = stakingtypes.BondedPoolName
-	case validator.IsUnbonding():
+	// staking keeps tokens of unbonding and unbonded validators in the same pool
+	case validator.IsUnbonding(), validator.IsUnbonded():
 		fromPool = stakingtypes.NotBondedPoolName
 	default:
 		return fmt.Errorf("unknown validator status: %s", validator.GetStatus())
