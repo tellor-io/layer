@@ -87,10 +87,15 @@ func (k Keeper) SetNewDispute(ctx sdk.Context, sender sdk.AccAddress, msg types.
 	if msg.Fee.Amount.GT(disputeFee) {
 		msg.Fee.Amount = disputeFee
 	}
+	params, err := k.Params.Get(ctx)
+	if err != nil {
+		return err
+	}
 	disputeFeeDec := math.LegacyNewDecFromInt(disputeFee)
 	fivePercentDec := disputeFeeDec.Mul(math.LegacyNewDec(1)).Quo(math.LegacyNewDec(20))
 	fivePercent := fivePercentDec.TruncateInt()
 	dispute := types.Dispute{
+		MaxRoundOnePayers: params.MaxRoundOnePayers,
 		HashId:            hashId[:],
 		DisputeId:         disputeId,
 		DisputeCategory:   msg.DisputeCategory,
