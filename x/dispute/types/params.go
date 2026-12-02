@@ -12,9 +12,12 @@ import (
 
 var _ paramtypes.ParamSet = (*Params)(nil)
 
+const DefaultMaxRoundOnePayers uint64 = 100
+
 var (
-	KeyTeamAddress     = []byte("TeamAddress")
-	DefaultTeamAddress = authtypes.NewModuleAddress("trbFakeAddress") // TODO: Determine the default value
+	KeyMaxRoundOnePayers = []byte("MaxRoundOnePayers")
+	KeyTeamAddress       = []byte("TeamAddress")
+	DefaultTeamAddress   = authtypes.NewModuleAddress("trbFakeAddress") // TODO: Determine the default value
 )
 
 // ParamKeyTable the param key table for launch module
@@ -27,7 +30,8 @@ func NewParams(
 	team sdk.AccAddress,
 ) Params {
 	return Params{
-		TeamAddress: team.Bytes(),
+		TeamAddress:       team.Bytes(),
+		MaxRoundOnePayers: DefaultMaxRoundOnePayers,
 	}
 }
 
@@ -42,6 +46,7 @@ func DefaultParams() Params {
 func (p *Params) ParamSetPairs() paramtypes.ParamSetPairs {
 	return paramtypes.ParamSetPairs{
 		paramtypes.NewParamSetPair(KeyTeamAddress, &p.TeamAddress, validateTeamAddress),
+		paramtypes.NewParamSetPair(KeyMaxRoundOnePayers, &p.MaxRoundOnePayers, validateMaxRoundOnePayers),
 	}
 }
 
@@ -51,6 +56,19 @@ func (p Params) Validate() error {
 		return err
 	}
 
+	return validateMaxRoundOnePayers(p.MaxRoundOnePayers)
+}
+
+// ValidateBasic lets governance reject an invalid limit when a proposal is submitted.
+func (msg *MsgUpdateMaxRoundOnePayers) ValidateBasic() error {
+	return validateMaxRoundOnePayers(msg.MaxRoundOnePayers)
+}
+
+func validateMaxRoundOnePayers(v interface{}) error {
+	limit, ok := v.(uint64)
+	if !ok || limit < 2 {
+		return fmt.Errorf("max_round_one_payers must be an integer of at least 2, got %v", v)
+	}
 	return nil
 }
 

@@ -58,13 +58,20 @@ func (k Keeper) DisputedDelegationTotal(ctx context.Context, hashId []byte) (mat
 // FeefromReporterStake enables a reporter to pay a dispute fee from their stake power.
 // hashId is the dispute identifier, needed in the case where a reporter's fee is returned when a dispute is invalid.
 func (k Keeper) FeefromReporterStake(ctx context.Context, reporterAddr sdk.AccAddress, amt math.Int, hashId []byte, isFirstRound bool) error {
+	_, err := k.FeeFromReporterStakeActual(ctx, reporterAddr, amt, hashId, isFirstRound)
+	return err
+}
+
+// FeeFromReporterStakeActual returns the coins transferred by this payment,
+// excluding earlier contributions recorded in the same payer receipt.
+func (k Keeper) FeeFromReporterStakeActual(ctx context.Context, reporterAddr sdk.AccAddress, amt math.Int, hashId []byte, isFirstRound bool) (math.Int, error) {
 	reporterTotalTokens := math.LegacyZeroDec()
 	fee := math.LegacyNewDecFromInt(amt)
 
 	// Get all selectors for the reporter
 	iter, err := k.Selectors.Indexes.Reporter.MatchExact(ctx, reporterAddr)
 	if err != nil {
-		return err
+		return math.Int{}, err
 	}
 	defer iter.Close()
 
@@ -73,7 +80,7 @@ func (k Keeper) FeefromReporterStake(ctx context.Context, reporterAddr sdk.AccAd
 	for ; iter.Valid(); iter.Next() {
 		selectorKey, err := iter.PrimaryKey()
 		if err != nil {
-			return err
+			return math.Int{}, err
 		}
 		selectorAddr := sdk.AccAddress(selectorKey)
 		// Initialize variables for the current selector
@@ -99,7 +106,7 @@ func (k Keeper) FeefromReporterStake(ctx context.Context, reporterAddr sdk.AccAd
 			return false
 		})
 		if err != nil {
-			return err
+			return math.Int{}, err
 		}
 
 		// Accumulate total tokens for the reporter
@@ -113,7 +120,7 @@ func (k Keeper) FeefromReporterStake(ctx context.Context, reporterAddr sdk.AccAd
 
 	// Check if reporter has enough stake to cover the fee
 	if fee.GT(reporterTotalTokens) {
-		return errors.New("insufficient stake to pay fee")
+		return math.Int{}, errors.New("insufficient stake to pay fee")
 	}
 
 	feeTracker := make([]*types.TokenOriginInfo, 0)
@@ -132,12 +139,12 @@ func (k Keeper) FeefromReporterStake(ctx context.Context, reporterAddr sdk.AccAd
 			if stakeWithValidator.GTE(unbondAmt) {
 				sharesToUnbond, err := info.validator.SharesFromTokens(unbondAmt.TruncateInt())
 				if err != nil {
-					return err
+					return math.Int{}, err
 				}
 				// Unbond and move tokens out of validator
 				escrowedAmt, err := k.stakingKeeper.Unbond(ctx, selectors.delAddr, info.valAddr, sharesToUnbond)
 				if err != nil {
-					return err
+					return math.Int{}, err
 				}
 				sdk.UnwrapSDKContext(ctx).EventManager().EmitEvents(sdk.Events{
 					sdk.NewEvent(
@@ -160,7 +167,7 @@ func (k Keeper) FeefromReporterStake(ctx context.Context, reporterAddr sdk.AccAd
 				unbondAmt = unbondAmt.Sub(stakeWithValidator)
 				escrowedAmt, err := k.stakingKeeper.Unbond(ctx, selectors.delAddr, info.valAddr, info.shares)
 				if err != nil {
-					return err
+					return math.Int{}, err
 				}
 				sdk.UnwrapSDKContext(ctx).EventManager().EmitEvents(sdk.Events{
 					sdk.NewEvent(
@@ -191,12 +198,12 @@ func (k Keeper) FeefromReporterStake(ctx context.Context, reporterAddr sdk.AccAd
 	if isFirstRound {
 		hasPaid, err := k.FeePaidFromStake.Has(ctx, trackerKey)
 		if err != nil {
-			return err
+			return math.Int{}, err
 		}
 		if hasPaid {
 			prevFeeTracker, err := k.FeePaidFromStake.Get(ctx, trackerKey)
 			if err != nil {
-				return err
+				return math.Int{}, err
 			}
 			feeTracker = append(feeTracker, prevFeeTracker.TokenOrigins...)
 			prevTotal = prevFeeTracker.Total
@@ -205,7 +212,7 @@ func (k Keeper) FeefromReporterStake(ctx context.Context, reporterAddr sdk.AccAd
 
 	// move the tokens from the bonded pool (in staking module) to the dispute module
 	if err := k.tokensToDispute(ctx, stakingtypes.BondedPoolName, totalTrackedAmount); err != nil {
-		return err
+		return math.Int{}, err
 	}
 	// Only track the fee if this is round 1
 	if isFirstRound {
@@ -213,10 +220,10 @@ func (k Keeper) FeefromReporterStake(ctx context.Context, reporterAddr sdk.AccAd
 			TokenOrigins: feeTracker,
 			Total:        totalTrackedAmount.Add(prevTotal),
 		}); err != nil {
-			return err
+			return math.Int{}, err
 		}
 	}
-	return nil
+	return totalTrackedAmount, nil
 }
 
 // EscrowReporterStake moves tokens from the reporter's stake (from staking module) to the dispute module

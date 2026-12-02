@@ -206,6 +206,28 @@ func (_m *ReporterKeeper) FeefromReporterStake(ctx context.Context, reporterAddr
 	return r0
 }
 
+// FeeFromReporterStakeActual provides a mock function with given fields: ctx, reporterAddr, amt, hashId, isFirstRound
+func (_m *ReporterKeeper) FeeFromReporterStakeActual(ctx context.Context, reporterAddr types.AccAddress, amt math.Int, hashId []byte, isFirstRound bool) (math.Int, error) {
+	ret := _m.Called(ctx, reporterAddr, amt, hashId, isFirstRound)
+
+	var r0 math.Int
+	var r1 error
+	if rf, ok := ret.Get(0).(func(context.Context, types.AccAddress, math.Int, []byte, bool) (math.Int, error)); ok {
+		return rf(ctx, reporterAddr, amt, hashId, isFirstRound)
+	}
+	if rf, ok := ret.Get(0).(func(context.Context, types.AccAddress, math.Int, []byte, bool) math.Int); ok {
+		r0 = rf(ctx, reporterAddr, amt, hashId, isFirstRound)
+	} else {
+		r0 = ret.Get(0).(math.Int)
+	}
+	if rf, ok := ret.Get(1).(func(context.Context, types.AccAddress, math.Int, []byte, bool) error); ok {
+		r1 = rf(ctx, reporterAddr, amt, hashId, isFirstRound)
+	} else {
+		r1 = ret.Error(1)
+	}
+	return r0, r1
+}
+
 // GetDelegatorTokensAtBlock provides a mock function with given fields: ctx, delegator, blockNumber
 func (_m *ReporterKeeper) GetDelegatorTokensAtBlock(ctx context.Context, delegator []byte, blockNumber uint64) (math.Int, error) {
 	ret := _m.Called(ctx, delegator, blockNumber)
