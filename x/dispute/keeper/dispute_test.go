@@ -375,3 +375,44 @@ func (s *KeeperTestSuite) TestCloseDispute() {
 	s.NoError(err)
 	s.False(dispute.Open)
 }
+
+func (s *KeeperTestSuite) TestHasUnclaimedStakeFee() {
+	s.ctx = s.ctx.WithBlockTime(time.Now())
+	payer := sample.AccAddressBytes()
+	dispute := s.dispute(s.ctx)
+	report := dispute.InitialEvidence
+	payerKey := collections.Join(dispute.DisputeId, payer.Bytes())
+	unclaimed := func(addr sdk.AccAddress) bool {
+		found, err := s.disputeKeeper.HasUnclaimedStakeFee(s.ctx, report, types.Warning, addr)
+		s.NoError(err)
+		return found
+	}
+
+	// no dispute on the report yet
+	s.False(unclaimed(payer))
+
+	// a from-stake fee on a dispute still waiting for payment does not count
+	dispute.DisputeStatus = types.Prevote
+	s.NoError(s.disputeKeeper.Disputes.Set(s.ctx, dispute.DisputeId, dispute))
+	s.NoError(s.disputeKeeper.DisputeFeePayer.Set(s.ctx, payerKey, types.PayerInfo{Amount: math.NewInt(10_000), FromBond: true}))
+	s.False(unclaimed(payer))
+
+	// once that dispute expires unpaid, the fee counts as unclaimed
+	dispute.DisputeStatus = types.Failed
+	dispute.Open = false
+	s.NoError(s.disputeKeeper.Disputes.Set(s.ctx, dispute.DisputeId, dispute))
+	s.True(unclaimed(payer))
+
+	// it only counts for the payer who made it
+	s.False(unclaimed(sample.AccAddressBytes()))
+
+	// a fee paid from a normal balance does not count
+	s.NoError(s.disputeKeeper.DisputeFeePayer.Set(s.ctx, payerKey, types.PayerInfo{Amount: math.NewInt(10_000), FromBond: false}))
+	s.False(unclaimed(payer))
+
+	// claiming the refund removes the entry, so nothing is left
+	s.NoError(s.disputeKeeper.DisputeFeePayer.Set(s.ctx, payerKey, types.PayerInfo{Amount: math.NewInt(10_000), FromBond: true}))
+	s.True(unclaimed(payer))
+	s.NoError(s.disputeKeeper.DisputeFeePayer.Remove(s.ctx, payerKey))
+	s.False(unclaimed(payer))
+}

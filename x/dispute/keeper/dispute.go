@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	gomath "math"
 	"math/big"
@@ -40,6 +41,42 @@ func (k Keeper) GetDisputeByReporter(ctx sdk.Context, r oracletypes.MicroReport,
 		return types.Dispute{}, err
 	}
 	return k.Disputes.Get(ctx, id)
+}
+
+// HasUnclaimedStakeFee reports whether the payer still has an unclaimed from-stake fee on an expired dispute for this report.
+func (k Keeper) HasUnclaimedStakeFee(ctx sdk.Context, r oracletypes.MicroReport, c types.DisputeCategory, payer sdk.AccAddress) (bool, error) {
+	key := []byte(k.ReporterKey(ctx, r, c))
+	rng := collections.NewPrefixedPairRange[[]byte, uint64](key)
+	iter, err := k.Disputes.Indexes.DisputeByReporter.Iterate(ctx, rng)
+	if err != nil {
+		return false, err
+	}
+	defer iter.Close()
+	for ; iter.Valid(); iter.Next() {
+		id, err := iter.PrimaryKey()
+		if err != nil {
+			return false, err
+		}
+		dispute, err := k.Disputes.Get(ctx, id)
+		if err != nil {
+			return false, err
+		}
+		if dispute.DisputeStatus != types.Failed {
+			continue
+		}
+		// a payer's entry is removed when their refund is claimed
+		payerInfo, err := k.DisputeFeePayer.Get(ctx, collections.Join(id, payer.Bytes()))
+		if err != nil {
+			if errors.Is(err, collections.ErrNotFound) {
+				continue
+			}
+			return false, err
+		}
+		if payerInfo.FromBond {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // NextDisputeId fetches an iterator for all disputes in descending order and increments the first returned dispute id by 1
