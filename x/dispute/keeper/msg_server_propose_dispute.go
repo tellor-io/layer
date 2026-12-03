@@ -62,6 +62,23 @@ func (k msgServer) ProposeDispute(goCtx context.Context, msg *types.MsgProposeDi
 		}
 		return nil, err
 	}
+	// a dispute that expired unpaid does not block a fresh one
+	if dispute.DisputeStatus == types.Failed {
+		if msg.PayFromBond {
+			// stake fees are recorded per report, so an old refund must be claimed before paying again
+			unclaimed, err := k.Keeper.HasUnclaimedStakeFee(ctx, *report, msg.DisputeCategory, sender)
+			if err != nil {
+				return nil, err
+			}
+			if unclaimed {
+				return nil, types.ErrUnclaimedStakeFeeRefund
+			}
+		}
+		if err := k.Keeper.SetNewDispute(ctx, sender, *msg, report); err != nil {
+			return nil, err
+		}
+		return &types.MsgProposeDisputeResponse{}, nil
+	}
 	// Add round to Existing Dispute - emits event
 	if err := k.Keeper.AddDisputeRound(ctx, sender, dispute, *msg); err != nil {
 		return nil, err
