@@ -178,10 +178,11 @@ func (s *IntegrationTestSuite) TestAddFeeToDispute_StakeFeeNeedsOldRefundClaimed
 	s.NotEqual(unpaid.DisputeId, fresh.DisputeId)
 	s.Equal(types.Prevote, fresh.DisputeStatus)
 
+	// a new payer has to add at least a minimum share, so the payer covers the rest of the fee
 	topUp := &types.MsgAddFeeToDispute{
 		Creator:     payer.String(),
 		DisputeId:   fresh.DisputeId,
-		Amount:      sdk.NewCoin(s.Setup.Denom, layertypes.OnePercent),
+		Amount:      sdk.NewCoin(s.Setup.Denom, fresh.SlashAmount.Sub(fresh.FeeTotal)),
 		PayFromBond: true,
 	}
 	_, err = msgServer.AddFeeToDispute(s.Setup.Ctx, topUp)
@@ -196,7 +197,12 @@ func (s *IntegrationTestSuite) TestAddFeeToDispute_StakeFeeNeedsOldRefundClaimed
 	s.NoError(err)
 	_, err = msgServer.AddFeeToDispute(s.Setup.Ctx, topUp)
 	s.NoError(err)
+
+	// the stake record now holds only the fresh dispute's fee
+	paid, err := s.Setup.Disputekeeper.DisputeFeePayer.Get(s.Setup.Ctx, collections.Join(fresh.DisputeId, payer.Bytes()))
+	s.NoError(err)
+	s.True(paid.Amount.IsPositive())
 	record, err := s.Setup.Reporterkeeper.FeePaidFromStakeByPayer(s.Setup.Ctx, fresh.HashId, payer)
 	s.NoError(err)
-	s.Equal(layertypes.OnePercent, record.Total)
+	s.Equal(paid.Amount, record.Total)
 }

@@ -613,7 +613,7 @@ func (s *IntegrationTestSuite) TestFromBondTrackerShortfallStillRefunds() {
 
 func (s *IntegrationTestSuite) TestFromBondTrackerSurplusRoundsToZeroAndReturns() {
 	fx := s.newReportedStake()
-	s.leaveReporterSlashable(fx, math.NewInt(5_000))
+	s.leaveReporterSlashable(fx, math.NewInt(1_000))
 	accountPayer := sample.AccAddressBytes()
 	s.Setup.MintTokens(accountPayer, math.NewInt(300_000_000))
 	moduleBefore := s.moduleBalance()
@@ -626,22 +626,11 @@ func (s *IntegrationTestSuite) TestFromBondTrackerSurplusRoundsToZeroAndReturns(
 	s.registerSelfReporter(bondPayer)
 	bankBefore := s.Setup.Bankkeeper.GetBalance(s.Setup.Ctx, bondPayer, s.Setup.Denom).Amount
 
-	opening := quote.Sub(math.NewInt(2_000))
-	partial := s.proposeDispute(fx.report, disputetypes.Major, accountPayer, opening, false)
-	s.Equal(disputetypes.Prevote, partial.DisputeStatus)
-
-	bondShare := math.NewInt(1_000)
+	// Open from bond so a small stake receipt can round to zero at resize.
+	bondShare := layertypes.OnePercent
+	partial := s.proposeDispute(fx.report, disputetypes.Major, bondPayer, bondShare, true)
+	s.Require().Equal(disputetypes.Prevote, partial.DisputeStatus)
 	msgServer := keeper.NewMsgServerImpl(s.Setup.Disputekeeper)
-	_, err = msgServer.AddFeeToDispute(s.Setup.Ctx, &disputetypes.MsgAddFeeToDispute{
-		Creator:     bondPayer.String(),
-		DisputeId:   partial.DisputeId,
-		Amount:      sdk.NewCoin(s.Setup.Denom, bondShare),
-		PayFromBond: true,
-	})
-	s.NoError(err)
-	open, err := s.Setup.Disputekeeper.Disputes.Get(s.Setup.Ctx, partial.DisputeId)
-	s.NoError(err)
-	s.Equal(disputetypes.Prevote, open.DisputeStatus)
 
 	stakeAfterPay := s.stakeBalance(bondPayer, bondVal)
 	dust := math.NewInt(2)
@@ -651,7 +640,7 @@ func (s *IntegrationTestSuite) TestFromBondTrackerSurplusRoundsToZeroAndReturns(
 	_, err = msgServer.AddFeeToDispute(s.Setup.Ctx, &disputetypes.MsgAddFeeToDispute{
 		Creator:     accountPayer.String(),
 		DisputeId:   partial.DisputeId,
-		Amount:      sdk.NewCoin(s.Setup.Denom, math.NewInt(1_000)),
+		Amount:      sdk.NewCoin(s.Setup.Denom, quote.Sub(bondShare)),
 		PayFromBond: false,
 	})
 	s.NoError(err)
@@ -877,17 +866,18 @@ func (s *IntegrationTestSuite) TestUnevenPayersDropRoundedOffPayer() {
 	mid := sample.AccAddressBytes()
 	tiny := sample.AccAddressBytes()
 	s.Setup.MintTokens(big, quote)
-	s.Setup.MintTokens(mid, math.NewInt(100))
+	midShare := quote.QuoRaw(10)
+	s.Setup.MintTokens(mid, midShare)
 	s.Setup.MintTokens(tiny, math.OneInt())
 
-	opening := quote.Sub(math.NewInt(101))
+	opening := quote.Sub(midShare).SubRaw(1)
 	partial := s.proposeDispute(fx.report, disputetypes.Major, big, opening, false)
 	s.Equal(disputetypes.Prevote, partial.DisputeStatus)
 	msgServer := keeper.NewMsgServerImpl(s.Setup.Disputekeeper)
 	_, err = msgServer.AddFeeToDispute(s.Setup.Ctx, &disputetypes.MsgAddFeeToDispute{
 		Creator:     mid.String(),
 		DisputeId:   partial.DisputeId,
-		Amount:      sdk.NewCoin(s.Setup.Denom, math.NewInt(100)),
+		Amount:      sdk.NewCoin(s.Setup.Denom, midShare),
 		PayFromBond: false,
 	})
 	s.NoError(err)

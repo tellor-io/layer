@@ -2,6 +2,7 @@ package types
 
 import (
 	"encoding/json"
+	"fmt"
 
 	"github.com/cosmos/cosmos-sdk/codec"
 )
@@ -24,11 +25,20 @@ func DefaultGenesis() *GenesisState {
 func (gs GenesisState) Validate() error {
 	// this line is used by starport scaffolding # genesis/types/validate
 
-	return gs.Params.Validate()
+	if err := gs.Params.Validate(); err != nil {
+		return err
+	}
+	for _, entry := range gs.Disputes {
+		if entry != nil && entry.Dispute != nil && entry.Dispute.MaxRoundOnePayers == 1 {
+			return fmt.Errorf("invalid payer limit 1 for dispute %d", entry.DisputeId)
+		}
+	}
+	return nil
 }
 
 func GetGenesisStateFromAppState(cdc codec.JSONCodec, appState map[string]json.RawMessage) *GenesisState {
 	var genesisState GenesisState
+	genesisState.Params.MaxRoundOnePayers = DefaultMaxRoundOnePayers
 
 	if appState[ModuleName] != nil {
 		cdc.MustUnmarshalJSON(appState[ModuleName], &genesisState)

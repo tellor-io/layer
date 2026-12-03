@@ -75,6 +75,8 @@ message Dispute {
   // pending execution is true if the dispute has reached quorum and is pending execution.
   // however, if a new dispute round begins, this is set to false again
   bool pending_execution = 19;
+  // Payer limit fixed at opening. Zero identifies disputes opened before this limit.
+  uint64 max_round_one_payers = 20;
 }
 
 // DisputeStrings is a dispute that uses strings instead of bytes for the hash id and micro reports for query display
@@ -143,6 +145,8 @@ message DisputeStrings {
   // pending execution is true if the dispute has reached quorum and is pending execution.
   // however, if a new dispute round begins, this is set to false again
   bool pending_execution = 19;
+  // Payer limit fixed at opening. Zero identifies disputes opened before this limit.
+  uint64 max_round_one_payers = 20;
 }
 
 // DisputeCategory defines the severity of a dispute.

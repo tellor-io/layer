@@ -925,3 +925,26 @@ func TestGetRedelegationPathFollowsLongFiniteChain(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, vals[1:], got)
 }
+
+// Slashed tokens come from the pool that staking keeps them in for each validator status.
+func TestMoveTokensFromValidatorPicksPoolByStatus(t *testing.T) {
+	cases := []struct {
+		status stakingtypes.BondStatus
+		pool   string
+	}{
+		{stakingtypes.Bonded, stakingtypes.BondedPoolName},
+		{stakingtypes.Unbonding, stakingtypes.NotBondedPoolName},
+		{stakingtypes.Unbonded, stakingtypes.NotBondedPoolName},
+	}
+	amount := math.NewInt(100)
+	for _, c := range cases {
+		k, _, bk, _, _, ctx, _ := setupKeeper(t)
+		bk.On("SendCoinsFromModuleToModule", ctx, c.pool, "dispute", sdk.NewCoins(sdk.NewCoin("loya", amount))).Return(nil).Once()
+		require.NoError(t, k.MoveTokensFromValidator(ctx, stakingtypes.Validator{Status: c.status}, amount), c.status.String())
+		bk.AssertExpectations(t)
+	}
+
+	// a validator with no status set is still refused
+	k, _, _, _, _, ctx, _ := setupKeeper(t)
+	require.ErrorContains(t, k.MoveTokensFromValidator(ctx, stakingtypes.Validator{}, amount), "unknown validator status")
+}
