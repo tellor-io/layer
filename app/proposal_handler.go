@@ -141,15 +141,13 @@ func (h *ProposalHandler) PrepareProposalHandler(ctx sdk.Context, req *abci.Requ
 			return nil, errors.New("failed to encode injected vote extension tx")
 		}
 
-		// The injected VE tx is mandatory and goes first; reserve its bytes
-		// (plus its envelope) out of the proposer budget before trimming the
-		// reaped txs from the back. Without this, a full mempool made the
-		// proposal oversized and CometBFT's Txs.Validate panicked receiveRoutine
-		// on every receiver (full-mempool chain halt).
-		veBudget := req.MaxTxBytes - txBlockSize(bz)
-		if veBudget <= 0 {
+		// The VE tx is required and goes first, so set aside its size; otherwise a full mempool makes the proposal too big and the proposer crashes.
+		veSize := txBlockSize(bz)
+		veBudget := req.MaxTxBytes - veSize
+		// A budget of zero is an exact fit, so only a negative one means the VE tx alone is too big.
+		if veBudget < 0 {
 			h.logger.Error("PrepareProposalHandler: injected VE tx alone exceeds MaxTxBytes",
-				"ve_size", len(bz), "max_tx_bytes", req.MaxTxBytes)
+				"ve_size", veSize, "max_tx_bytes", req.MaxTxBytes)
 		}
 		proposalTxs = append([][]byte{bz}, trimTxsToFit(req.Txs, veBudget)...)
 	}

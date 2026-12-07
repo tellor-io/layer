@@ -1,9 +1,11 @@
 package app_test
 
 import (
+	"bytes"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"testing"
 
@@ -480,6 +482,26 @@ func (s *ProposalHandlerTestSuite) prepareFixtureWithAttestation(attestation []b
 	return ctx, localLastCommit
 }
 
+// handlerWithLog returns a proposal handler that writes its log lines to the returned buffer.
+func (s *ProposalHandlerTestSuite) handlerWithLog() (*app.ProposalHandler, *bytes.Buffer) {
+	logs := &bytes.Buffer{}
+	cdc := codec.NewProtoCodec(codectypes.NewInterfaceRegistry())
+	handler := app.NewProposalHandler(log.NewLogger(logs, log.ColorOption(false)), s.valStore, cdc, s.oracleKeeper, s.bridgeKeeper, s.stakingKeeper)
+	return handler, logs
+}
+
+// veTxBlockSize runs the handler with plenty of room and returns how many bytes CometBFT counts for the vote extension tx.
+func (s *ProposalHandlerTestSuite) veTxBlockSize(handler *app.ProposalHandler, ctx sdk.Context, localLastCommit abcitypes.ExtendedCommitInfo) int64 {
+	res, err := handler.PrepareProposalHandler(ctx, &abcitypes.RequestPrepareProposal{
+		Height:          3,
+		MaxTxBytes:      100_000_000,
+		LocalLastCommit: localLastCommit,
+	})
+	s.Require().NoError(err)
+	s.Require().Len(res.Txs, 1)
+	return cmttypes.ComputeProtoSizeForTxs([]cmttypes.Tx{res.Txs[0]})
+}
+
 // TestPrepareProposalTrimsFullMempool is the full-mempool chain-halt regression:
 // reaped tx bytes exceed MaxTxBytes, so the proposal must be trimmed and stay
 // inside CometBFT's own size limit.
@@ -560,27 +582,54 @@ func (s *ProposalHandlerTestSuite) TestPrepareProposalLargeVETxStaysWithinLimit(
 	require.NoError(cmttypes.ToTxs(res.Txs).Validate(req.MaxTxBytes))
 }
 
-// TestPrepareProposalKeepsVEWhenBudgetTooSmall: the VE tx is mandatory
-// (ProcessProposal rejects blocks without it), so it survives alone even when
-// MaxTxBytes cannot fit it.
+// When the vote extension tx fits the block exactly, the proposal is valid and nothing is logged as too big.
+func (s *ProposalHandlerTestSuite) TestPrepareProposalVETxExactFit() {
+	require := s.Require()
+
+	ctx, localLastCommit := s.prepareFixture()
+	handler, logs := s.handlerWithLog()
+	veSize := s.veTxBlockSize(handler, ctx, localLastCommit)
+
+	// There is room for the vote extension tx only, so the waiting tx is left for the next block.
+	req := abcitypes.RequestPrepareProposal{
+		Txs:             [][]byte{make([]byte, 900)},
+		Height:          3,
+		MaxTxBytes:      veSize,
+		LocalLastCommit: localLastCommit,
+	}
+	res, err := handler.PrepareProposalHandler(ctx, &req)
+	require.NoError(err)
+	require.Len(res.Txs, 1)
+	require.NoError(cmttypes.ToTxs(res.Txs).Validate(req.MaxTxBytes))
+	require.NotContains(logs.String(), "exceeds MaxTxBytes")
+}
+
+// Known limitation, to be fixed in a follow-up: a vote extension tx bigger than the block is still returned, and CometBFT rejects it.
 func (s *ProposalHandlerTestSuite) TestPrepareProposalKeepsVEWhenBudgetTooSmall() {
 	require := s.Require()
 
 	ctx, localLastCommit := s.prepareFixture()
+	handler, logs := s.handlerWithLog()
+	veSize := s.veTxBlockSize(handler, ctx, localLastCommit)
 
+	// The block is one byte too small for the vote extension tx.
 	req := abcitypes.RequestPrepareProposal{
 		Txs:             [][]byte{make([]byte, 900)},
 		Height:          3,
-		MaxTxBytes:      1,
+		MaxTxBytes:      veSize - 1,
 		LocalLastCommit: localLastCommit,
 	}
-
-	res, err := s.proposalHandler.PrepareProposalHandler(ctx, &req)
+	res, err := handler.PrepareProposalHandler(ctx, &req)
 	require.NoError(err)
-	require.NotNil(res)
 	require.Len(res.Txs, 1)
 	var veTx app.VoteExtTx
 	require.NoError(json.Unmarshal(res.Txs[0], &veTx))
+
+	// CometBFT's own size check refuses this proposal, which is what stops the proposer.
+	require.Error(cmttypes.ToTxs(res.Txs).Validate(req.MaxTxBytes))
+	// The log gives the size the way CometBFT counts it.
+	require.Contains(logs.String(), "exceeds MaxTxBytes")
+	require.Contains(logs.String(), fmt.Sprintf("ve_size=%d", veSize))
 }
 
 func (s *ProposalHandlerTestSuite) TestProcessProposalHandler_EmptyTxs() {
