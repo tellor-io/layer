@@ -10,6 +10,7 @@ import (
 	abcitypes "github.com/cometbft/cometbft/abci/types"
 	cmtprotocrypto "github.com/cometbft/cometbft/proto/tendermint/crypto"
 	cmtproto "github.com/cometbft/cometbft/proto/tendermint/types"
+	cmttypes "github.com/cometbft/cometbft/types"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/spf13/viper"
 	"github.com/stretchr/testify/mock"
@@ -385,6 +386,201 @@ func (s *ProposalHandlerTestSuite) TestProcessProposalHandler() {
 	res, err := p.ProcessProposalHandler(ctx, &req)
 	require.NoError(err)
 	require.NotNil(res)
+}
+
+// prepareFixture wires mocks and returns a ctx + ExtendedCommitInfo suitable
+// for calling PrepareProposalHandler at height 3 (VE enabled at height 1).
+func (s *ProposalHandlerTestSuite) prepareFixture() (sdk.Context, abcitypes.ExtendedCommitInfo) {
+	return s.prepareFixtureWithAttestation([]byte("attestation"))
+}
+
+// prepareFixtureWithAttestation is prepareFixture with a chosen attestation, so a test can make the vote extension tx large.
+func (s *ProposalHandlerTestSuite) prepareFixtureWithAttestation(attestation []byte) (sdk.Context, abcitypes.ExtendedCommitInfo) {
+	require := s.Require()
+	bk := s.bridgeKeeper
+	sk := s.stakingKeeper
+
+	pubKey, privKey, consAddr, _ := testutils.GenerateProposer(s.T())
+	sigA, sigB, evmAddr := testutils.GenerateSignatures(s.T())
+
+	sk.On("GetParams", mock.Anything).Return(stakingtypes.Params{
+		MaxValidators: 100,
+	}, nil)
+
+	ve := app.BridgeVoteExtension{
+		OracleAttestations: []app.OracleAttestation{
+			{
+				Attestation: attestation,
+				Snapshot:    []byte("snapshot"),
+			},
+		},
+		InitialSignature: app.InitialSignature{
+			SignatureA: sigA,
+			SignatureB: sigB,
+		},
+		ValsetSignature: app.BridgeValsetSignature{
+			Signature: []byte("valSetSignature"),
+			Timestamp: uint64(s.ctx.BlockTime().Unix()),
+		},
+	}
+	veBz, err := json.Marshal(ve)
+	require.NoError(err)
+
+	_, _, sig, err := testutils.SignCVE(veBz, 2, 2, privKey)
+	require.NoError(err)
+
+	localLastCommit := abcitypes.ExtendedCommitInfo{
+		Votes: []abcitypes.ExtendedVoteInfo{
+			{
+				Validator: abcitypes.Validator{
+					Address: consAddr.Bytes(),
+					Power:   1000000000000,
+				},
+				VoteExtension:      veBz,
+				BlockIdFlag:        cmtproto.BlockIDFlagCommit,
+				ExtensionSignature: sig,
+			},
+		},
+		Round: 2,
+	}
+
+	lastCommit := abcitypes.CommitInfo{
+		Round: 2,
+		Votes: []abcitypes.VoteInfo{
+			{
+				Validator: abcitypes.Validator{
+					Address: consAddr.Bytes(),
+					Power:   1000000000000,
+				},
+				BlockIdFlag: cmtproto.BlockIDFlagCommit,
+			},
+		},
+	}
+
+	ctx := s.ctx.WithBlockHeight(3)
+	ctx = ctx.WithCometInfo(baseapp.NewBlockInfo(nil, nil, nil, lastCommit))
+	ctx = ctx.WithHeaderInfo(coreheader.Info{
+		Height:  3,
+		ChainID: "layer",
+	})
+
+	validPubKey := cmtprotocrypto.PublicKey{
+		Sum: &cmtprotocrypto.PublicKey_Ed25519{
+			Ed25519: pubKey,
+		},
+	}
+	s.valStore.EXPECT().GetPubKeyByConsAddr(gomock.Any(), gomock.Any()).Return(validPubKey, nil).AnyTimes()
+
+	bk.On("EVMAddressFromSignatures", ctx, sigA, sigB, consAddr.String()).Return(evmAddr, nil)
+	bk.On("GetEVMAddressByOperator", ctx, consAddr.String()).Return(nil, errors.New("error"))
+	sk.On("GetValidatorByConsAddr", ctx, consAddr).Return(stakingtypes.Validator{
+		OperatorAddress: consAddr.String(),
+	}, nil)
+
+	return ctx, localLastCommit
+}
+
+// TestPrepareProposalTrimsFullMempool is the full-mempool chain-halt regression:
+// reaped tx bytes exceed MaxTxBytes, so the proposal must be trimmed and stay
+// inside CometBFT's own size limit.
+func (s *ProposalHandlerTestSuite) TestPrepareProposalTrimsFullMempool() {
+	require := s.Require()
+
+	ctx, localLastCommit := s.prepareFixture()
+
+	fatTxs := make([][]byte, 20) // 20 × 900 B = 18 KB > 10 KB budget
+	for i := range fatTxs {
+		fatTxs[i] = make([]byte, 900)
+	}
+
+	req := abcitypes.RequestPrepareProposal{
+		Txs:             fatTxs,
+		Height:          3,
+		MaxTxBytes:      10_000,
+		LocalLastCommit: localLastCommit,
+	}
+
+	res, err := s.proposalHandler.PrepareProposalHandler(ctx, &req)
+	require.NoError(err)
+	require.NotNil(res)
+
+	// Trimmed, and VE tx kept first.
+	require.Greater(len(res.Txs), 1)
+	require.Less(len(res.Txs), len(fatTxs)+1)
+	var veTx app.VoteExtTx
+	require.NoError(json.Unmarshal(res.Txs[0], &veTx))
+
+	// The result must pass the same size check CometBFT runs on a proposal.
+	require.NoError(cmttypes.ToTxs(res.Txs).Validate(req.MaxTxBytes))
+
+	// Kept txs are an unmodified prefix of the reaped txs (no reordering).
+	for i, tx := range res.Txs[1:] {
+		require.Equal(fatTxs[i], tx)
+	}
+}
+
+// A vote extension tx of 2 MiB or more costs one more byte in a block than a smaller tx does.
+func (s *ProposalHandlerTestSuite) TestPrepareProposalLargeVETxStaysWithinLimit() {
+	require := s.Require()
+
+	ctx, localLastCommit := s.prepareFixtureWithAttestation(make([]byte, 800_000))
+
+	// Run once with plenty of room to learn how big the vote extension tx is.
+	res, err := s.proposalHandler.PrepareProposalHandler(ctx, &abcitypes.RequestPrepareProposal{
+		Height:          3,
+		MaxTxBytes:      100_000_000,
+		LocalLastCommit: localLastCommit,
+	})
+	require.NoError(err)
+	require.Len(res.Txs, 1)
+	require.GreaterOrEqual(len(res.Txs[0]), 2<<20)
+	veSize := cmttypes.ComputeProtoSizeForTxs([]cmttypes.Tx{res.Txs[0]})
+
+	// Each of these txs is big enough that CometBFT counts exactly 4 extra bytes for it.
+	txs := [][]byte{make([]byte, 20_000), make([]byte, 20_000), make([]byte, 20_000)}
+	txsSize := cmttypes.ComputeProtoSizeForTxs(cmttypes.ToTxs(txs))
+
+	// With exactly enough room, every tx is kept.
+	req := abcitypes.RequestPrepareProposal{
+		Txs:             txs,
+		Height:          3,
+		MaxTxBytes:      veSize + txsSize,
+		LocalLastCommit: localLastCommit,
+	}
+	res, err = s.proposalHandler.PrepareProposalHandler(ctx, &req)
+	require.NoError(err)
+	require.Len(res.Txs, 4)
+	require.NoError(cmttypes.ToTxs(res.Txs).Validate(req.MaxTxBytes))
+
+	// One byte short, the last tx is dropped so the block still fits.
+	req.MaxTxBytes = veSize + txsSize - 1
+	res, err = s.proposalHandler.PrepareProposalHandler(ctx, &req)
+	require.NoError(err)
+	require.Len(res.Txs, 3)
+	require.NoError(cmttypes.ToTxs(res.Txs).Validate(req.MaxTxBytes))
+}
+
+// TestPrepareProposalKeepsVEWhenBudgetTooSmall: the VE tx is mandatory
+// (ProcessProposal rejects blocks without it), so it survives alone even when
+// MaxTxBytes cannot fit it.
+func (s *ProposalHandlerTestSuite) TestPrepareProposalKeepsVEWhenBudgetTooSmall() {
+	require := s.Require()
+
+	ctx, localLastCommit := s.prepareFixture()
+
+	req := abcitypes.RequestPrepareProposal{
+		Txs:             [][]byte{make([]byte, 900)},
+		Height:          3,
+		MaxTxBytes:      1,
+		LocalLastCommit: localLastCommit,
+	}
+
+	res, err := s.proposalHandler.PrepareProposalHandler(ctx, &req)
+	require.NoError(err)
+	require.NotNil(res)
+	require.Len(res.Txs, 1)
+	var veTx app.VoteExtTx
+	require.NoError(json.Unmarshal(res.Txs[0], &veTx))
 }
 
 func (s *ProposalHandlerTestSuite) TestProcessProposalHandler_EmptyTxs() {
