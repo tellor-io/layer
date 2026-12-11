@@ -1,6 +1,7 @@
 package keeper
 
 import (
+	"bytes"
 	"context"
 	"encoding/hex"
 	"errors"
@@ -147,7 +148,13 @@ func (k Keeper) AddReport(ctx context.Context, id uint64, report types.MicroRepo
 		return fmt.Errorf("failed to get existing value: %w", err)
 	}
 	existingValue.CrossoverWeight += power
-	existingValue.MicroReport = &report
+	replace, err := shouldReplaceRepresentative(existingValue.MicroReport, report)
+	if err != nil {
+		return err
+	}
+	if replace {
+		existingValue.MicroReport = &report
+	}
 
 	if err := k.Values.Set(ctx, collections.Join(id, value), existingValue); err != nil {
 		return fmt.Errorf("failed to update valuesMap: %w", err)
@@ -295,7 +302,13 @@ func (k Keeper) AddReportWeightedMode(ctx context.Context, id uint64, report typ
 		return fmt.Errorf("failed to get existing value: %w", err)
 	}
 	existingValue.CrossoverWeight += power
-	existingValue.MicroReport = &report
+	replace, err := shouldReplaceRepresentative(existingValue.MicroReport, report)
+	if err != nil {
+		return err
+	}
+	if replace {
+		existingValue.MicroReport = &report
+	}
 	if err := k.Values.Set(ctx, collections.Join(id, value), existingValue); err != nil {
 		return fmt.Errorf("failed to update valuesMap: %w", err)
 	}
@@ -332,4 +345,26 @@ func (k Keeper) AddReportWeightedMode(ctx context.Context, id uint64, report typ
 		return k.AggregateValue.Set(ctx, id, types.RunningAggregate{Value: value, CrossoverWeight: existingValue.CrossoverWeight})
 	}
 	return nil
+}
+
+// shouldReplaceRepresentative picks the micro-report stored for a value bucket.
+// Higher individual power wins. Equal power keeps the lexicographically smaller
+// reporter address so the result does not depend on transaction order.
+// Bucket totals are updated by the caller either way.
+func shouldReplaceRepresentative(existing *types.MicroReport, incoming types.MicroReport) (bool, error) {
+	if existing == nil {
+		return true, nil
+	}
+	if incoming.Power != existing.Power {
+		return incoming.Power > existing.Power, nil
+	}
+	existingAddr, err := sdk.AccAddressFromBech32(existing.Reporter)
+	if err != nil {
+		return false, fmt.Errorf("existing reporter address: %w", err)
+	}
+	incomingAddr, err := sdk.AccAddressFromBech32(incoming.Reporter)
+	if err != nil {
+		return false, fmt.Errorf("incoming reporter address: %w", err)
+	}
+	return bytes.Compare(incomingAddr, existingAddr) < 0, nil
 }

@@ -1,6 +1,7 @@
 package keeper_test
 
 import (
+	"bytes"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -724,4 +725,72 @@ func (s *KeeperTestSuite) TestGetLastReportedAtTimestamp() {
 	fmt.Println("timestampRetrieved", timestampRetrieved)
 	require.NoError(err)
 	require.Equal(timestampSet, timestampRetrieved)
+}
+
+func (s *KeeperTestSuite) TestHighestPowerReportOwnsAggregate() {
+	require := s.Require()
+	smaller := sdk.AccAddress(bytes.Repeat([]byte{0x11}, 20))
+	larger := sdk.AccAddress(bytes.Repeat([]byte{0x22}, 20))
+	value := "01"
+	queryID := []byte("query")
+
+	report := func(reporter sdk.AccAddress, power, block uint64) types.MicroReport {
+		return types.MicroReport{
+			Reporter:    reporter.String(),
+			Power:       power,
+			Value:       value,
+			QueryId:     queryID,
+			QueryType:   "SpotPrice",
+			BlockNumber: block,
+		}
+	}
+
+	require.NoError(s.oracleKeeper.AddReportWeightedMode(s.ctx, 1, report(larger, 100, 4)))
+	require.NoError(s.oracleKeeper.AddReportWeightedMode(s.ctx, 1, report(smaller, 1, 9)))
+	bucket, err := s.oracleKeeper.Values.Get(s.ctx, collections.Join(uint64(1), value))
+	require.NoError(err)
+	require.Equal(larger.String(), bucket.MicroReport.Reporter)
+	require.Equal(uint64(4), bucket.MicroReport.BlockNumber)
+	require.Equal(uint64(101), bucket.CrossoverWeight)
+	sum, err := s.oracleKeeper.ValuesWeightSum.Get(s.ctx, 1)
+	require.NoError(err)
+	require.Equal(uint64(101), sum)
+
+	agg, err := s.oracleKeeper.AggregateReport(s.ctx, 1, queryID)
+	require.NoError(err)
+	require.Equal(larger.String(), agg.AggregateReporter)
+	require.Equal(uint64(4), agg.MicroHeight)
+	require.Equal(uint64(101), agg.AggregatePower)
+
+	require.NoError(s.oracleKeeper.AddReportWeightedMode(s.ctx, 2, report(smaller, 1, 1)))
+	require.NoError(s.oracleKeeper.AddReportWeightedMode(s.ctx, 2, report(larger, 100, 2)))
+	bucket, err = s.oracleKeeper.Values.Get(s.ctx, collections.Join(uint64(2), value))
+	require.NoError(err)
+	require.Equal(larger.String(), bucket.MicroReport.Reporter)
+
+	require.NoError(s.oracleKeeper.AddReportWeightedMode(s.ctx, 3, report(larger, 5, 1)))
+	require.NoError(s.oracleKeeper.AddReportWeightedMode(s.ctx, 3, report(smaller, 5, 2)))
+	bucket, err = s.oracleKeeper.Values.Get(s.ctx, collections.Join(uint64(3), value))
+	require.NoError(err)
+	require.Equal(smaller.String(), bucket.MicroReport.Reporter)
+
+	require.NoError(s.oracleKeeper.AddReportWeightedMode(s.ctx, 4, report(smaller, 5, 1)))
+	require.NoError(s.oracleKeeper.AddReportWeightedMode(s.ctx, 4, report(larger, 5, 2)))
+	bucket, err = s.oracleKeeper.Values.Get(s.ctx, collections.Join(uint64(4), value))
+	require.NoError(err)
+	require.Equal(smaller.String(), bucket.MicroReport.Reporter)
+
+	require.NoError(s.oracleKeeper.AddReport(s.ctx, 5, report(larger, 100, 3)))
+	require.NoError(s.oracleKeeper.AddReport(s.ctx, 5, report(smaller, 1, 8)))
+	formatted, err := utils.FormatUint256(value)
+	require.NoError(err)
+	bucket, err = s.oracleKeeper.Values.Get(s.ctx, collections.Join(uint64(5), formatted))
+	require.NoError(err)
+	require.Equal(larger.String(), bucket.MicroReport.Reporter)
+	require.Equal(uint64(101), bucket.CrossoverWeight)
+
+	require.NoError(s.oracleKeeper.AddReportWeightedMode(s.ctx, 6, report(larger, 3, 1)))
+	bad := report(larger, 3, 2)
+	bad.Reporter = "not-an-address"
+	require.Error(s.oracleKeeper.AddReportWeightedMode(s.ctx, 6, bad))
 }
