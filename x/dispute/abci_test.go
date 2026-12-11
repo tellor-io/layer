@@ -130,6 +130,34 @@ func (s *TestSuite) TestEndBlockerPrunesSwitchHistoryToOldestOpenDispute() {
 	require.NoError(dispute.EndBlocker(ctx, k))
 }
 
+func (s *TestSuite) TestEndBlockerDoesNotSnapshotLaterRoundStartBlock() {
+	require := require.New(s.T())
+	k := s.disputeKeeper
+	ctx := s.ctx.WithBlockHeight(200)
+	hashID := []byte("stable-dispute-hash")
+	blockInfo := types.BlockInfo{
+		TotalReporterPower: math.NewInt(111),
+		TotalUserTips:      math.NewInt(222),
+	}
+
+	require.NoError(k.Disputes.Set(ctx, 2, types.Dispute{
+		DisputeId:         2,
+		DisputeRound:      2,
+		Open:              true,
+		HashId:            hashID,
+		BlockNumber:       100,
+		DisputeStartBlock: 200,
+	}))
+	require.NoError(k.BlockInfo.Set(ctx, hashID, blockInfo))
+	s.reporterKeeper.On("PruneSelectorSwitches", mock.Anything, uint64(100), 100).Return(nil).Once()
+
+	require.NoError(dispute.EndBlocker(ctx, k))
+	got, err := k.BlockInfo.Get(ctx, hashID)
+	require.NoError(err)
+	require.Equal(blockInfo, got)
+	s.reporterKeeper.AssertExpectations(s.T())
+}
+
 func BenchmarkDisputeEndBlocker(b *testing.B) {
 	disputeKeeper, ok, rk, _, _, ctx := keepertest.DisputeKeeper(b)
 	ctx = ctx.WithBlockHeight(10)

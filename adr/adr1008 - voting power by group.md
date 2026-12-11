@@ -13,6 +13,7 @@
 - 2024-08-03: clean up
 - 2025-01-14: remove token holder voting group
 - 2025-04-01: clarifications 
+- 2026-12-11: clarified that one electorate snapshot applies across all rounds of a dispute
 
 ## Context
 
@@ -58,7 +59,7 @@ One option is to reduce user voting power over time.  The risk is that a user wi
 
 The downside here is that the risk is still alive (the user just has to sell it sooner) and it fails to recognize longevity. The rate of attrition/aging would have to take into account both, length of time and amount of tips. Otherwise, if a user tips faithfully once a day for 2 years could end up with less power than a user who tips 10 times a day for a week. Obviously for voting, we'd prefer the long term users and implementing a proper attrition rate could be tricky. 
 
-Another way to fix the attack of buying vote power via tips is to have others recognize the attack and also tip on subsequent vote rounds, so the system would always be safe if >50% of the power is honest; and as last resort a social fork could be done. 
+Tips and stake changes after a dispute opens can affect voting power in future disputes, but they cannot change voting power in later rounds of the already-open dispute. As a last resort, a social fork could be done.
 
 ### Move to different governance structure
 
@@ -66,4 +67,5 @@ In the long run, we are open to move to a different governance system.  Whether 
 
 ## Issues / Notes on Implementation
 
+Reporter and user vote numerators are read at the original dispute's `BlockNumber`. The corresponding `BlockInfo` totals are captured at that same height, and every escalation round retains both the height and denominators. This gives the entire dispute lifecycle one electorate snapshot while `DisputeStartBlock` remains round-specific metadata.
 
