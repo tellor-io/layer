@@ -307,18 +307,20 @@ func (s *KeeperTestSuite) TestAddDisputeRound() {
 	sender := sdk.MustAccAddressFromBech32(msg.Creator)
 	dispute, err := s.disputeKeeper.Disputes.Get(s.ctx, 1)
 	s.NoError(err)
+	roundOneBlock := dispute.BlockNumber
+	roundOneBlockInfo := types.BlockInfo{
+		TotalReporterPower: math.NewInt(111),
+		TotalUserTips:      math.NewInt(222),
+	}
+	s.NoError(s.disputeKeeper.BlockInfo.Set(s.ctx, dispute.HashId, roundOneBlockInfo))
 
 	dispute.DisputeStatus = types.Unresolved
 	s.NoError(s.disputeKeeper.Disputes.Set(s.ctx, dispute.DisputeId, dispute))
+	s.ctx = s.ctx.WithBlockHeight(s.ctx.BlockHeight() + 10).WithBlockTime(s.ctx.BlockTime().Add(time.Hour))
+	roundTwoStartBlock := uint64(s.ctx.BlockHeight())
 
-	fee := sdk.NewCoin("loya", math.NewInt(10))
-	s.bankKeeper.On("HasBalance", s.ctx, sender, fee).Return(true)
-	s.bankKeeper.On("SendCoinsFromAccountToModule", s.ctx, sender, types.ModuleName, sdk.NewCoins(fee)).Return(nil)
-	s.oracleKeeper.On("FlagAggregateReport", s.ctx, report(s.ctx)).Return(nil)
-	// AddDisputeRound re-snapshots BlockInfo for the stable HashId as a voter
-	// denominator for the new round.
-	s.reporterKeeper.On("TotalReporterPower", s.ctx).Return(math.NewInt(1), nil)
-	s.oracleKeeper.On("GetTotalTips", s.ctx).Return(math.NewInt(1), nil)
+	s.bankKeeper.On("HasBalance", s.ctx, sender, msg.Fee).Return(true)
+	s.bankKeeper.On("SendCoinsFromAccountToModule", s.ctx, sender, types.ModuleName, sdk.NewCoins(msg.Fee)).Return(nil)
 	s.NoError(s.disputeKeeper.AddDisputeRound(s.ctx, sender, dispute, msg))
 
 	dispute1, err := s.disputeKeeper.Disputes.Get(s.ctx, 1)
@@ -335,11 +337,12 @@ func (s *KeeperTestSuite) TestAddDisputeRound() {
 	s.Equal(dispute1.HashId, dispute2.HashId)
 	s.True(dispute2.Open)
 	s.Equal(uint64(2), dispute2.DisputeRound)
+	s.Equal(roundOneBlock, dispute2.BlockNumber)
+	s.Equal(roundTwoStartBlock, dispute2.DisputeStartBlock)
 
 	blockInfo, err := s.disputeKeeper.BlockInfo.Get(s.ctx, dispute2.HashId)
 	s.NoError(err)
-	s.Equal(math.NewInt(1), blockInfo.TotalReporterPower)
-	s.Equal(math.NewInt(1), blockInfo.TotalUserTips)
+	s.Equal(roundOneBlockInfo, blockInfo)
 }
 
 func (s *KeeperTestSuite) TestSetBlockInfo() {

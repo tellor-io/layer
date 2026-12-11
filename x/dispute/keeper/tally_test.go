@@ -3,6 +3,7 @@ package keeper_test
 import (
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/tellor-io/layer/testutil/sample"
 	layertypes "github.com/tellor-io/layer/types"
@@ -343,6 +344,77 @@ func (s *KeeperTestSuite) TestTallyVote() {
 		if tc.teardown != nil {
 			s.Run(tc.name, tc.teardown)
 		}
+	}
+}
+
+func (s *KeeperTestSuite) TestTallyVoteZeroGroupDenominator() {
+	testCases := []struct {
+		name       string
+		disputeID  uint64
+		blockInfo  types.BlockInfo
+		voteCounts types.StakeholderVoteCounts
+		voter      types.Voter
+	}{
+		{
+			name:      "user votes with zero total tips",
+			disputeID: 100,
+			blockInfo: types.BlockInfo{
+				TotalReporterPower: math.NewInt(100),
+				TotalUserTips:      math.ZeroInt(),
+			},
+			voteCounts: types.StakeholderVoteCounts{
+				Users: types.VoteCounts{Support: 10},
+			},
+			voter: types.Voter{
+				Vote:       types.VoteEnum_VOTE_SUPPORT,
+				VoterPower: math.NewInt(10),
+			},
+		},
+		{
+			name:      "reporter votes with zero total reporter power",
+			disputeID: 101,
+			blockInfo: types.BlockInfo{
+				TotalReporterPower: math.ZeroInt(),
+				TotalUserTips:      math.NewInt(100),
+			},
+			voteCounts: types.StakeholderVoteCounts{
+				Reporters: types.VoteCounts{Support: 10},
+			},
+			voter: types.Voter{
+				Vote:          types.VoteEnum_VOTE_SUPPORT,
+				ReporterPower: math.NewInt(10),
+			},
+		},
+	}
+
+	for _, tc := range testCases {
+		s.Run(tc.name, func() {
+			ctx := s.ctx.WithBlockTime(time.Now())
+			hashID := []byte(fmt.Sprintf("zero-denominator-%d", tc.disputeID))
+			voter := sample.AccAddressBytes()
+
+			s.Require().NoError(s.disputeKeeper.Votes.Set(ctx, tc.disputeID, types.Vote{
+				Id:         tc.disputeID,
+				VoteEnd:    ctx.BlockTime().Add(-time.Second),
+				VoteResult: types.VoteResult_NO_TALLY,
+			}))
+			s.Require().NoError(s.disputeKeeper.Disputes.Set(ctx, tc.disputeID, types.Dispute{
+				HashId:         hashID,
+				DisputeId:      tc.disputeID,
+				DisputeStatus:  types.Voting,
+				DisputeEndTime: ctx.BlockTime().Add(time.Hour),
+				DisputeRound:   1,
+				Open:           true,
+			}))
+			s.Require().NoError(s.disputeKeeper.BlockInfo.Set(ctx, hashID, tc.blockInfo))
+			s.Require().NoError(s.disputeKeeper.VoteCountsByGroup.Set(ctx, tc.disputeID, tc.voteCounts))
+			s.Require().NoError(s.disputeKeeper.Voter.Set(ctx, collections.Join(tc.disputeID, voter.Bytes()), tc.voter))
+
+			s.Require().NoError(s.disputeKeeper.TallyVote(ctx, tc.disputeID))
+			vote, err := s.disputeKeeper.Votes.Get(ctx, tc.disputeID)
+			s.Require().NoError(err)
+			s.Equal(types.VoteResult_NO_QUORUM_MAJORITY_INVALID, vote.VoteResult)
+		})
 	}
 }
 

@@ -129,7 +129,7 @@ func (k Keeper) TallyVote(ctx context.Context, id uint64) error {
 	scaledAgainstDec := math.LegacyNewDecFromInt(scaledAgainst)
 	scaledInvalidDec := math.LegacyNewDecFromInt(scaledInvalid)
 	totalUserTipsDec := math.LegacyNewDecFromInt(info.TotalUserTips)
-	if userVoteSum.GT(math.ZeroInt()) {
+	if userVoteSum.IsPositive() && info.TotalUserTips.IsPositive() {
 		userVoteSumDec := math.LegacyNewDecFromInt(userVoteSum)
 		totalRatio = totalRatio.Add(Ratio(totalUserTipsDec, userVoteSumDec))
 
@@ -147,11 +147,10 @@ func (k Keeper) TallyVote(ctx context.Context, id uint64) error {
 	tallies.Invalid.Reporters = math.NewIntFromUint64(voteCounts.Reporters.Invalid)
 	reporterVoteSum := tallies.ForVotes.Reporters.Add(tallies.AgainstVotes.Reporters).Add(tallies.Invalid.Reporters)
 	totalReporterPowerDec := math.LegacyNewDecFromInt(info.TotalReporterPower)
-	reporterVoteSumDec := math.LegacyNewDecFromInt(reporterVoteSum)
-	reporterRatio := Ratio(totalReporterPowerDec, reporterVoteSumDec)
-	totalRatio = totalRatio.Add(reporterRatio)
-	if reporterVoteSum.GT(math.ZeroInt()) {
-		// reporterVoteSumDec := math.LegacyNewDecFromInt(reporterVoteSum)
+	if reporterVoteSum.IsPositive() && info.TotalReporterPower.IsPositive() {
+		reporterVoteSumDec := math.LegacyNewDecFromInt(reporterVoteSum)
+		totalRatio = totalRatio.Add(Ratio(totalReporterPowerDec, reporterVoteSumDec))
+
 		reportersForVotesDec := math.LegacyNewDecFromInt(tallies.ForVotes.Reporters)
 		reportersAgainstVotesDec := math.LegacyNewDecFromInt(tallies.AgainstVotes.Reporters)
 		reportersInvalidVotesDec := math.LegacyNewDecFromInt(tallies.Invalid.Reporters)

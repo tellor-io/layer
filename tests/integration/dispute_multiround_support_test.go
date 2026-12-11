@@ -125,6 +125,50 @@ func feeTrackerContainsDelegator(tracker reportertypes.DelegationsAmounts, deleg
 	return false
 }
 
+func (s *IntegrationTestSuite) TestMultiRoundRetainsRoundOneVotingSnapshot() {
+	s.Setup.Ctx = s.Setup.Ctx.WithBlockTime(time.Now())
+	msgServer := keeper.NewMsgServerImpl(s.Setup.Disputekeeper)
+	_, report, disputeFee := s.setupDisputedReporter(100)
+	teamAddr, err := s.Setup.Disputekeeper.GetTeamAddress(s.Setup.Ctx)
+	s.NoError(err)
+	tipper := s.fundedDisputer()
+	s.seedTipper(tipper, report)
+
+	s.startNoQuorumRound1(msgServer, report, disputeFee, s.fundedDisputer(), false, teamAddr)
+	roundOne, err := s.Setup.Disputekeeper.Disputes.Get(s.Setup.Ctx, 1)
+	s.NoError(err)
+	roundOneBlockInfo, err := s.Setup.Disputekeeper.BlockInfo.Get(s.Setup.Ctx, roundOne.HashId)
+	s.NoError(err)
+
+	s.Setup.Ctx = s.Setup.Ctx.
+		WithBlockHeight(s.Setup.Ctx.BlockHeight() + 10).
+		WithBlockTime(s.Setup.Ctx.BlockTime().Add(time.Second))
+	roundTwoStartBlock := uint64(s.Setup.Ctx.BlockHeight())
+	s.NoError(s.Setup.Oraclekeeper.TotalTips.Set(s.Setup.Ctx, roundTwoStartBlock, math.NewInt(999)))
+
+	s.proposeRound(msgServer, s.fundedDisputer(), report, disputeFee, false)
+	roundTwo, err := s.Setup.Disputekeeper.Disputes.Get(s.Setup.Ctx, 2)
+	s.NoError(err)
+	s.Equal(roundOne.BlockNumber, roundTwo.BlockNumber)
+	s.Equal(roundTwoStartBlock, roundTwo.DisputeStartBlock)
+	s.Equal(roundOne.HashId, roundTwo.HashId)
+	gotBlockInfo, err := s.Setup.Disputekeeper.BlockInfo.Get(s.Setup.Ctx, roundTwo.HashId)
+	s.NoError(err)
+	s.Equal(roundOneBlockInfo, gotBlockInfo)
+
+	_, err = msgServer.Vote(s.Setup.Ctx, &types.MsgVote{
+		Voter: tipper.String(),
+		Id:    2,
+		Vote:  types.VoteEnum_VOTE_SUPPORT,
+	})
+	s.NoError(err)
+	s.Setup.Ctx = s.Setup.Ctx.WithBlockTime(s.Setup.Ctx.BlockTime().Add(keeper.TWO_DAYS + 1))
+	s.NoError(s.Setup.Disputekeeper.TallyVote(s.Setup.Ctx, 2))
+	vote, err := s.Setup.Disputekeeper.Votes.Get(s.Setup.Ctx, 2)
+	s.NoError(err)
+	s.Equal(types.VoteResult_NO_QUORUM_MAJORITY_SUPPORT, vote.VoteResult)
+}
+
 // TestMultiRoundSupportRefundsRoundOneStakeOnly: on a multi-round SUPPORT resolution,
 // the round-1 fee payer is refunded 95% of the round-1 fee and receives the full slashed
 // bond, while a later-round payer gets nothing: escalation-round fees are fully consumed
