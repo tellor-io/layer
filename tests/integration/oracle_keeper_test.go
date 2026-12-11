@@ -879,7 +879,15 @@ func (s *IntegrationTestSuite) TestTokenBridgeQueryDirectreveal() {
 	s.NoError(err)
 	// s.Equal(len(agg.Reporters), 4)
 	s.Equal(agg.QueryId, crypto.Keccak256(querydata))
-	s.Equal(agg.AggregateReporter, reporter4.String()) // todo: should it be the last reporter or first reporter
+	// Equal power keeps the smaller reporter address.
+	reps := []sdk.AccAddress{reporter1, reporter2, reporter3, reporter4}
+	expectedReporter := reps[0]
+	for _, rep := range reps[1:] {
+		if bytes.Compare(rep, expectedReporter) < 0 {
+			expectedReporter = rep
+		}
+	}
+	s.Equal(expectedReporter.String(), agg.AggregateReporter)
 
 	// new report that starts a new cycle
 	msgSubmitValue = types.MsgSubmitValue{

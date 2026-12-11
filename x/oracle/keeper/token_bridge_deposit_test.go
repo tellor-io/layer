@@ -2,12 +2,19 @@ package keeper_test
 
 import (
 	"math/big"
+	"time"
 
 	"github.com/ethereum/go-ethereum/accounts/abi"
+	"github.com/stretchr/testify/mock"
+	"github.com/tellor-io/layer/testutil/sample"
 	"github.com/tellor-io/layer/utils"
 	"github.com/tellor-io/layer/x/oracle/types"
+	registrytypes "github.com/tellor-io/layer/x/registry/types"
+	reportertypes "github.com/tellor-io/layer/x/reporter/types"
 
+	"cosmossdk.io/collections"
 	"cosmossdk.io/math"
+	storetypes "cosmossdk.io/store/types"
 )
 
 func (s *KeeperTestSuite) TestGetTokenBridgeDeposit() {
@@ -161,3 +168,82 @@ func (s *KeeperTestSuite) TestGetTokenBridgeDeposit() {
 // 		})
 // 	}
 // }
+
+func (s *KeeperTestSuite) TestBridgeRevealAtExpirationStaysOnQuery() {
+	k := s.oracleKeeper
+	ctx := s.ctx.WithBlockHeight(50).WithBlockTime(time.Now()).WithBlockGasMeter(storetypes.NewInfiniteGasMeter())
+	s.registryKeeper.On("GetSpec", mock.Anything, "TRBBridgeV2").Return(bridgeSpec, nil)
+	s.bridgeKeeper.On("GetPowerThreshold", mock.Anything).Return(uint64(0), collections.ErrNotFound).Maybe()
+	reporter := sample.AccAddressBytes()
+
+	queryData := func(deposit string) []byte {
+		spec := registrytypes.DataSpec{AbiComponents: []*registrytypes.ABIComponent{
+			{Name: "toLayer", FieldType: "bool"},
+			{Name: "depositId", FieldType: "uint256"},
+		}}
+		bz, err := spec.EncodeData("TRBBridgeV2", `["true","`+deposit+`"]`)
+		s.NoError(err)
+		return bz
+	}
+	reveal := func(query types.QueryMeta, qData []byte) {
+		s.NoError(k.HandleBridgeDepositDirectReveal(ctx, query, qData, reporter, bridgeDepositValue, 10, reportertypes.StakeSnapshotRef{}))
+	}
+
+	// Untipped reveal at the expiration height stays on that query and aggregates there.
+	qData := queryData("1")
+	qid := utils.QueryIDFromData(qData)
+	reveal(types.QueryMeta{
+		Id: 1, Amount: math.ZeroInt(), Expiration: 50, RegistrySpecBlockWindow: 2000,
+		QueryData: qData, QueryType: "TRBBridgeV2",
+	}, qData)
+	stored, err := k.Query.Get(ctx, collections.Join(qid, uint64(1)))
+	s.NoError(err)
+	s.Equal(uint64(50), stored.Expiration)
+	s.True(stored.HasRevealedReports)
+	s.NoError(k.SetAggregatedReport(ctx))
+	_, err = k.Query.Get(ctx, collections.Join(qid, uint64(1)))
+	s.Error(err)
+	agg, _, err := k.GetCurrentAggregateReport(ctx, qid)
+	s.NoError(err)
+	s.Equal(reporter.String(), agg.AggregateReporter)
+	s.Equal(uint64(50), agg.Height)
+	s.Equal(uint64(1), agg.MetaId)
+
+	// Untipped reveal after expiration opens a new window and is not aggregated yet.
+	qData = queryData("2")
+	qid = utils.QueryIDFromData(qData)
+	reveal(types.QueryMeta{
+		Id: 8, Amount: math.ZeroInt(), Expiration: 40, RegistrySpecBlockWindow: 2000,
+		QueryData: qData, QueryType: "TRBBridgeV2",
+	}, qData)
+	current, err := k.CurrentQuery(ctx, qid)
+	s.NoError(err)
+	s.NotEqual(uint64(8), current.Id)
+	s.Equal(uint64(50)+2000, current.Expiration)
+	s.NoError(k.SetAggregatedReport(ctx))
+	still, err := k.CurrentQuery(ctx, qid)
+	s.NoError(err)
+	s.Equal(current.Id, still.Id)
+
+	// Tipped reveal at the expiration height does not extend the window.
+	qData = queryData("3")
+	qid = utils.QueryIDFromData(qData)
+	reveal(types.QueryMeta{
+		Id: 3, Amount: math.NewInt(1), Expiration: 50, RegistrySpecBlockWindow: 2000,
+		QueryData: qData, QueryType: "TRBBridgeV2",
+	}, qData)
+	stored, err = k.Query.Get(ctx, collections.Join(qid, uint64(3)))
+	s.NoError(err)
+	s.Equal(uint64(50), stored.Expiration)
+
+	// Tipped reveal after expiration still reopens that meta id.
+	qData = queryData("4")
+	qid = utils.QueryIDFromData(qData)
+	reveal(types.QueryMeta{
+		Id: 4, Amount: math.NewInt(1), Expiration: 40, RegistrySpecBlockWindow: 2000,
+		QueryData: qData, QueryType: "TRBBridgeV2",
+	}, qData)
+	stored, err = k.Query.Get(ctx, collections.Join(qid, uint64(4)))
+	s.NoError(err)
+	s.Equal(uint64(50)+2000, stored.Expiration)
+}
