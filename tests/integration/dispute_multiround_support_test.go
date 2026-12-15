@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"time"
 
+	disputemodule "github.com/tellor-io/layer/x/dispute"
 	"github.com/tellor-io/layer/x/dispute/keeper"
 	"github.com/tellor-io/layer/x/dispute/types"
 	oracletypes "github.com/tellor-io/layer/x/oracle/types"
@@ -87,7 +88,22 @@ func (s *IntegrationTestSuite) proposeRound(msgServer types.MsgServer, creator s
 // markRoundUnresolved gives the round a single INVALID vote that cannot reach quorum,
 // waits out the voting period, and tallies, leaving the round Unresolved so the next
 // escalation round can be opened.
+// ensureDisputeBlockInfo gives a round the denominator snapshot EndBlocker would
+// write. Round 1 tests seed that snapshot directly. A later round opened at the
+// current height has none until EndBlocker, and tally refuses the previous round's.
+func (s *IntegrationTestSuite) ensureDisputeBlockInfo(disputeId uint64) {
+	dispute, err := s.Setup.Disputekeeper.Disputes.Get(s.Setup.Ctx, disputeId)
+	s.NoError(err)
+	_, err = s.Setup.Disputekeeper.GetBlockInfo(s.Setup.Ctx, dispute)
+	if err == nil {
+		return
+	}
+	s.ErrorIs(err, collections.ErrNotFound)
+	s.NoError(s.Setup.Disputekeeper.SetBlockInfo(s.Setup.Ctx, dispute.DisputeId))
+}
+
 func (s *IntegrationTestSuite) markRoundUnresolved(msgServer types.MsgServer, disputeId uint64, voter sdk.AccAddress) {
+	s.ensureDisputeBlockInfo(disputeId)
 	_, err := msgServer.Vote(s.Setup.Ctx, &types.MsgVote{Voter: voter.String(), Id: disputeId, Vote: types.VoteEnum_VOTE_INVALID})
 	s.NoError(err)
 	s.Setup.Ctx = s.Setup.Ctx.WithBlockTime(s.Setup.Ctx.BlockTime().Add(keeper.TWO_DAYS + 1))
@@ -110,6 +126,7 @@ func (s *IntegrationTestSuite) startNoQuorumRound1(msgServer types.MsgServer, re
 
 // voteAndTally casts a single vote on the round, waits out the voting period, and tallies.
 func (s *IntegrationTestSuite) voteAndTally(msgServer types.MsgServer, disputeId uint64, voter sdk.AccAddress, vote types.VoteEnum) {
+	s.ensureDisputeBlockInfo(disputeId)
 	_, err := msgServer.Vote(s.Setup.Ctx, &types.MsgVote{Voter: voter.String(), Id: disputeId, Vote: vote})
 	s.NoError(err)
 	s.Setup.Ctx = s.Setup.Ctx.WithBlockTime(s.Setup.Ctx.BlockTime().Add(keeper.THREE_DAYS + 1))
@@ -125,7 +142,7 @@ func feeTrackerContainsDelegator(tracker reportertypes.DelegationsAmounts, deleg
 	return false
 }
 
-func (s *IntegrationTestSuite) TestMultiRoundRetainsRoundOneVotingSnapshot() {
+func (s *IntegrationTestSuite) TestMultiRoundSnapshotsVotingPowerAtRoundOpen() {
 	s.Setup.Ctx = s.Setup.Ctx.WithBlockTime(time.Now())
 	msgServer := keeper.NewMsgServerImpl(s.Setup.Disputekeeper)
 	_, report, disputeFee := s.setupDisputedReporter(100)
@@ -149,12 +166,42 @@ func (s *IntegrationTestSuite) TestMultiRoundRetainsRoundOneVotingSnapshot() {
 	s.proposeRound(msgServer, s.fundedDisputer(), report, disputeFee, false)
 	roundTwo, err := s.Setup.Disputekeeper.Disputes.Get(s.Setup.Ctx, 2)
 	s.NoError(err)
-	s.Equal(roundOne.BlockNumber, roundTwo.BlockNumber)
+	s.Equal(roundTwoStartBlock, roundTwo.BlockNumber)
 	s.Equal(roundTwoStartBlock, roundTwo.DisputeStartBlock)
 	s.Equal(roundOne.HashId, roundTwo.HashId)
-	gotBlockInfo, err := s.Setup.Disputekeeper.BlockInfo.Get(s.Setup.Ctx, roundTwo.HashId)
+	s.NotEqual(roundOne.BlockNumber, roundTwo.BlockNumber)
+
+	// Opening the round does not snapshot mid-transaction, and does not replace round 1.
+	stillRoundOne, err := s.Setup.Disputekeeper.BlockInfo.Get(s.Setup.Ctx, roundOne.HashId)
 	s.NoError(err)
-	s.Equal(roundOneBlockInfo, gotBlockInfo)
+	s.Equal(roundOneBlockInfo, stillRoundOne)
+	_, err = s.Setup.Disputekeeper.GetBlockInfo(s.Setup.Ctx, roundTwo)
+	s.ErrorIs(err, collections.ErrNotFound)
+
+	s.NoError(disputemodule.EndBlocker(s.Setup.Ctx, s.Setup.Disputekeeper))
+	roundTwoInfo, err := s.Setup.Disputekeeper.GetBlockInfo(s.Setup.Ctx, roundTwo)
+	s.NoError(err)
+	s.Equal(math.NewInt(999), roundTwoInfo.TotalUserTips)
+	reporterPower, err := s.Setup.Reporterkeeper.TotalReporterPower(s.Setup.Ctx)
+	s.NoError(err)
+	s.Equal(reporterPower, roundTwoInfo.TotalReporterPower)
+	stillRoundOne, err = s.Setup.Disputekeeper.GetBlockInfo(s.Setup.Ctx, roundOne)
+	s.NoError(err)
+	s.Equal(roundOneBlockInfo, stillRoundOne)
+
+	// Stake and tips differ at round 1, at round 2's open, and at the later vote
+	// height. The stored ballot has to be the round-2 numbers.
+	h1 := roundOne.BlockNumber
+	h2 := roundTwo.BlockNumber
+	s.NoError(s.Setup.Reporterkeeper.Selectors.Set(s.Setup.Ctx, tipper, reportertypes.NewSelection(tipper, 1)))
+	s.NoError(s.Setup.Reporterkeeper.StakeSnapshots.Set(s.Setup.Ctx, collections.Join3(tipper.Bytes(), h1, uint64(1)), reportertypes.DelegationsAmounts{Total: math.NewInt(111)}))
+	s.NoError(s.Setup.Reporterkeeper.StakeSnapshots.Set(s.Setup.Ctx, collections.Join3(tipper.Bytes(), h2, uint64(1)), reportertypes.DelegationsAmounts{Total: math.NewInt(222)}))
+	s.NoError(s.Setup.Oraclekeeper.TipperTotal.Set(s.Setup.Ctx, collections.Join(tipper.Bytes(), h1), math.NewInt(100)))
+	s.NoError(s.Setup.Oraclekeeper.TipperTotal.Set(s.Setup.Ctx, collections.Join(tipper.Bytes(), h2), math.NewInt(40)))
+	s.Setup.Ctx = s.Setup.Ctx.WithBlockHeight(s.Setup.Ctx.BlockHeight() + 5)
+	h3 := uint64(s.Setup.Ctx.BlockHeight())
+	s.NoError(s.Setup.Reporterkeeper.StakeSnapshots.Set(s.Setup.Ctx, collections.Join3(tipper.Bytes(), h3, uint64(1)), reportertypes.DelegationsAmounts{Total: math.NewInt(333)}))
+	s.NoError(s.Setup.Oraclekeeper.TipperTotal.Set(s.Setup.Ctx, collections.Join(tipper.Bytes(), h3), math.NewInt(7)))
 
 	_, err = msgServer.Vote(s.Setup.Ctx, &types.MsgVote{
 		Voter: tipper.String(),
@@ -162,6 +209,10 @@ func (s *IntegrationTestSuite) TestMultiRoundRetainsRoundOneVotingSnapshot() {
 		Vote:  types.VoteEnum_VOTE_SUPPORT,
 	})
 	s.NoError(err)
+	roundTwoVoter, err := s.Setup.Disputekeeper.Voter.Get(s.Setup.Ctx, collections.Join(uint64(2), tipper.Bytes()))
+	s.NoError(err)
+	s.Equal(math.NewInt(222), roundTwoVoter.ReporterPower)
+	s.Equal(math.NewInt(40), roundTwoVoter.VoterPower.Sub(roundTwoVoter.ReporterPower))
 	s.Setup.Ctx = s.Setup.Ctx.WithBlockTime(s.Setup.Ctx.BlockTime().Add(keeper.TWO_DAYS + 1))
 	s.NoError(s.Setup.Disputekeeper.TallyVote(s.Setup.Ctx, 2))
 	vote, err := s.Setup.Disputekeeper.Votes.Get(s.Setup.Ctx, 2)
@@ -236,6 +287,7 @@ func (s *IntegrationTestSuite) TestMultiRoundSupportConservesWithVoterClaim() {
 
 	disputer2 := s.fundedDisputer()
 	s.proposeRound(msgServer, disputer2, report, disputeFee, false)
+	s.ensureDisputeBlockInfo(2)
 	_, err = msgServer.Vote(s.Setup.Ctx, &types.MsgVote{Voter: teamAddr.String(), Id: 2, Vote: types.VoteEnum_VOTE_SUPPORT})
 	s.NoError(err)
 	_, err = msgServer.Vote(s.Setup.Ctx, &types.MsgVote{Voter: tipper.String(), Id: 2, Vote: types.VoteEnum_VOTE_SUPPORT})
@@ -613,6 +665,7 @@ func (s *IntegrationTestSuite) TestMultiRoundFinalRoundNoVotesStillRewardsPrevio
 	s.False(hasFinalRoundVoteCounts, "final round must have no vote counts for this regression")
 
 	s.Setup.Ctx = s.Setup.Ctx.WithBlockTime(s.Setup.Ctx.BlockTime().Add(keeper.THREE_DAYS + 1))
+	s.ensureDisputeBlockInfo(2)
 	s.NoError(s.Setup.Disputekeeper.TallyVote(s.Setup.Ctx, 2))
 	s.NoError(s.Setup.Disputekeeper.ExecuteVote(s.Setup.Ctx, 2))
 

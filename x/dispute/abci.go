@@ -48,7 +48,7 @@ func EndBlocker(ctx context.Context, k keeper.Keeper) error {
 			oldestBlock = dispute.BlockNumber
 		}
 		if dispute.BlockNumber == uint64(sdkCtx.BlockHeight()) {
-			err := k.SetBlockInfo(ctx, dispute.HashId)
+			err := k.SetBlockInfo(ctx, dispute.DisputeId)
 			if err != nil {
 				return err
 			}

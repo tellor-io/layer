@@ -65,7 +65,7 @@ func (k Keeper) TallyVote(ctx context.Context, id uint64) error {
 	if err != nil {
 		return err
 	}
-	info, err := k.BlockInfo.Get(ctx, dispute.HashId)
+	info, err := k.GetBlockInfo(ctx, dispute)
 	if err != nil {
 		return err
 	}

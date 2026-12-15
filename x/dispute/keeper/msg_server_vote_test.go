@@ -34,7 +34,7 @@ func (s *KeeperTestSuite) TestVote() {
 	s.reporterKeeper.On("GetReporterTokensAtBlock", s.ctx, addr.Bytes(), uint64(s.ctx.BlockHeight())).Return(math.NewInt(10), nil)
 
 	// need to manually call setblock info - happens in endblock normally
-	err := s.disputeKeeper.SetBlockInfo(s.ctx, dispute.HashId)
+	err := s.disputeKeeper.SetBlockInfo(s.ctx, dispute.DisputeId)
 	s.NoError(err)
 	voteMsg := types.MsgVote{
 		Voter: addr.String(),
@@ -81,6 +81,65 @@ func (s *KeeperTestSuite) TestVote() {
 
 	s.Equal(vote.VoteResult, types.VoteResult_SUPPORT)
 	s.Equal(vote.Id, uint64(1))
+}
+
+func (s *KeeperTestSuite) TestVoteUsesRoundBlockNumber() {
+	const (
+		h1 = uint64(1000)
+		h2 = uint64(2000)
+	)
+	s.ctx = s.ctx.WithBlockHeight(3000).WithBlockTime(time.Now())
+	voter := sample.AccAddressBytes()
+	hashID := []byte("shared-vote-hash")
+	s.NoError(s.disputeKeeper.BlockInfo.Set(s.ctx, hashID, types.BlockInfo{
+		TotalReporterPower: math.NewInt(1_000_000_000),
+		TotalUserTips:      math.NewInt(1_000_000_000),
+	}))
+
+	rounds := []struct {
+		id            uint64
+		block         uint64
+		tips          int64
+		reporterPower int64
+	}{
+		{id: 1, block: h1, tips: 15, reporterPower: 21},
+		{id: 2, block: h2, tips: 35, reporterPower: 44},
+	}
+	for _, round := range rounds {
+		s.NoError(s.disputeKeeper.Disputes.Set(s.ctx, round.id, types.Dispute{
+			HashId:        hashID,
+			DisputeId:     round.id,
+			DisputeStatus: types.Voting,
+			DisputeRound:  round.id,
+			BlockNumber:   round.block,
+			Open:          true,
+		}))
+		s.NoError(s.disputeKeeper.SetStartVote(s.ctx, round.id))
+		s.oracleKeeper.On("GetTipsAtBlockForTipper", s.ctx, round.block, voter).Return(math.NewInt(round.tips), nil).Once()
+		s.reporterKeeper.On("GetReporterTokensAtBlock", s.ctx, voter.Bytes(), round.block).Return(math.NewInt(round.reporterPower), nil).Once()
+		s.reporterKeeper.On("ReporterAtHeight", s.ctx, voter, round.block).Return(voter, true, nil).Once()
+		s.reporterKeeper.On("SelectorSwitchUnfinishedAt", s.ctx, voter, round.block).Return(false, nil).Once()
+	}
+	s.reporterKeeper.On("Delegation", s.ctx, voter).Return(reportertypes.Selection{
+		Reporter:         voter.Bytes(),
+		LockedUntilTime:  s.ctx.BlockTime().Add(-time.Hour),
+		DelegationsCount: 1,
+	}, nil)
+
+	for _, round := range rounds {
+		_, err := s.msgServer.Vote(s.ctx, &types.MsgVote{
+			Voter: voter.String(),
+			Id:    round.id,
+			Vote:  types.VoteEnum_VOTE_SUPPORT,
+		})
+		s.NoError(err)
+		stored, err := s.disputeKeeper.Voter.Get(s.ctx, collections.Join(round.id, voter.Bytes()))
+		s.NoError(err)
+		s.Equal(math.NewInt(round.reporterPower), stored.ReporterPower)
+		s.Equal(math.NewInt(round.tips), stored.VoterPower.Sub(stored.ReporterPower))
+	}
+	s.oracleKeeper.AssertExpectations(s.T())
+	s.reporterKeeper.AssertExpectations(s.T())
 }
 
 func BenchmarkMsgVote(b *testing.B) {
@@ -156,7 +215,7 @@ func BenchmarkMsgVote(b *testing.B) {
 		}
 
 		// Set block info (normally happens in endblock)
-		err = disputeKeeper.SetBlockInfo(iterationCtx, dispute.HashId)
+		err = disputeKeeper.SetBlockInfo(iterationCtx, dispute.DisputeId)
 		if err != nil {
 			b.Fatal(err)
 		}

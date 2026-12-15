@@ -79,6 +79,13 @@ func (k Keeper) CalculateReward(ctx sdk.Context, addr sdk.AccAddress, id uint64)
 	globalUserPower := math.ZeroInt()
 
 	for _, pastId := range dispute.PrevDisputeIds {
+		// Each round freezes user tips at its own BlockNumber. The vote buckets
+		// were filled from that same height, so the reward numerator has to match.
+		pastDispute, err := k.Disputes.Get(ctx, pastId)
+		if err != nil {
+			return math.Int{}, err
+		}
+
 		// Get global vote counts for the past dispute. A missing row means that
 		// round had no user/reporter votes to reward.
 		pastVoteCounts, err := k.VoteCountsByGroup.Get(ctx, pastId)
@@ -93,7 +100,7 @@ func (k Keeper) CalculateReward(ctx sdk.Context, addr sdk.AccAddress, id uint64)
 		if err == nil {
 			// Voter info exists for this past dispute
 			addrReporterPower = addrReporterPower.Add(pastVoterInfo.ReporterPower)
-			userTips, err := k.GetUserTotalTips(ctx, addr, dispute.BlockNumber)
+			userTips, err := k.GetUserTotalTips(ctx, addr, pastDispute.BlockNumber)
 			if err != nil {
 				return math.Int{}, err
 			}

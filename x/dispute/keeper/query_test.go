@@ -390,6 +390,59 @@ func (s *KeeperTestSuite) TestTallyQuery() {
 	require.Equal("0.00%", res.CombinedTotal.Support)
 	require.Equal("0.00%", res.CombinedTotal.Against)
 	require.Equal("0.00%", res.CombinedTotal.Invalid)
+
+	// Round 2 in the past: both keys are set, and the id key wins.
+	pastCtx := ctx.WithBlockHeight(100)
+	sharedHash := []byte("tally_round_two_hash")
+	idInfo := types.BlockInfo{TotalReporterPower: math.NewInt(7), TotalUserTips: math.NewInt(10)}
+	hashInfo := types.BlockInfo{TotalReporterPower: math.NewInt(9_000_000), TotalUserTips: math.NewInt(10_000_000)}
+	require.NoError(k.Disputes.Set(pastCtx, 3, types.Dispute{
+		HashId:        sharedHash,
+		DisputeId:     3,
+		DisputeStatus: types.Voting,
+		DisputeRound:  2,
+		BlockNumber:   40,
+		Open:          true,
+	}))
+	require.NoError(k.BlockInfo.Set(pastCtx, keeper.DisputeBlockInfoKey(3), idInfo))
+	require.NoError(k.BlockInfo.Set(pastCtx, sharedHash, hashInfo))
+	require.NoError(k.VoteCountsByGroup.Set(pastCtx, 3, types.StakeholderVoteCounts{
+		Users:     types.VoteCounts{Support: 10},
+		Reporters: types.VoteCounts{Support: 1},
+	}))
+	res, err = q.Tally(pastCtx, &types.QueryDisputesTallyRequest{DisputeId: 3})
+	require.NoError(err)
+	require.Equal(uint64(10), res.Users.TotalPowerVoted)
+	require.Equal(idInfo.TotalUserTips.Uint64(), res.Users.TotalGroupPower)
+	require.Equal(uint64(1), res.Reporters.TotalPowerVoted)
+	require.Equal(idInfo.TotalReporterPower.Uint64(), res.Reporters.TotalGroupPower)
+
+	// Round 2 opened at the current height has no id key yet. The hash snapshot
+	// must not fill the group totals.
+	openCtx := ctx.WithBlockHeight(80)
+	openHash := []byte("tally_round_open_hash")
+	require.NoError(k.Disputes.Set(openCtx, 4, types.Dispute{
+		HashId:        openHash,
+		DisputeId:     4,
+		DisputeStatus: types.Voting,
+		DisputeRound:  2,
+		BlockNumber:   80,
+		Open:          true,
+	}))
+	require.NoError(k.BlockInfo.Set(openCtx, openHash, types.BlockInfo{
+		TotalReporterPower: math.NewInt(25000),
+		TotalUserTips:      math.NewInt(5000),
+	}))
+	require.NoError(k.VoteCountsByGroup.Set(openCtx, 4, types.StakeholderVoteCounts{
+		Users:     types.VoteCounts{Support: 10},
+		Reporters: types.VoteCounts{Support: 10},
+	}))
+	res, err = q.Tally(openCtx, &types.QueryDisputesTallyRequest{DisputeId: 4})
+	require.NoError(err)
+	require.Equal(uint64(10), res.Users.TotalPowerVoted)
+	require.Equal(uint64(0), res.Users.TotalGroupPower)
+	require.Equal(uint64(10), res.Reporters.TotalPowerVoted)
+	require.Equal(uint64(0), res.Reporters.TotalGroupPower)
 }
 
 func (s *KeeperTestSuite) TestVoteResultQuery() {
@@ -573,6 +626,10 @@ func (s *KeeperTestSuite) TestClaimableDisputeRewardsQuery() {
 		HashId:         []byte("claimable_dispute2"),
 	}
 	require.NoError(k.Disputes.Set(ctx, 2, dispute2))
+	require.NoError(k.Disputes.Set(ctx, 1, types.Dispute{
+		DisputeId:   1,
+		BlockNumber: 100,
+	}))
 
 	// Setup Vote for Dispute 2
 	require.NoError(k.Votes.Set(ctx, 2, types.Vote{
@@ -702,7 +759,11 @@ func (s *KeeperTestSuite) TestClaimableDisputeRewardsQuery() {
 		Amount: math.NewInt(500),
 	}))
 
-	// Mock GetUserTotalTips for CalculateReward (block 200)
+	// Past-round tips are read at that round's own block, not the final dispute's.
+	require.NoError(k.Disputes.Set(ctx, 1, types.Dispute{
+		DisputeId:   1,
+		BlockNumber: 200,
+	}))
 	s.oracleKeeper.On("GetTipsAtBlockForTipper", ctx, uint64(200), addr).Return(math.NewInt(10), nil).Once()
 	s.reporterKeeper.On("DisputedDelegationTotal", ctx, dispute5.HashId).Return(dispute5.SlashAmount, nil).Once()
 

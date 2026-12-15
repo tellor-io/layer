@@ -111,7 +111,7 @@ func (s *IntegrationTestSuite) TestVotingOnDispute() {
 	s.Equal(types.Voting, dispute.DisputeStatus)
 
 	// set block info directly for ease (need validators to call endblocker)
-	err = s.Setup.Disputekeeper.SetBlockInfo(s.Setup.Ctx, dispute.HashId)
+	err = s.Setup.Disputekeeper.SetBlockInfo(s.Setup.Ctx, dispute.DisputeId)
 	s.NoError(err)
 	s.Setup.Ctx = s.Setup.Ctx.WithBlockHeight(s.Setup.Ctx.BlockHeight() + 1)
 	// vote from team
@@ -309,7 +309,7 @@ func (s *IntegrationTestSuite) TestExecuteVoteInvalid() {
 	// set block info directly for ease (need validators to call endblocker)
 	d, err := s.Setup.Disputekeeper.Disputes.Get(s.Setup.Ctx, 1)
 	s.NoError(err)
-	err = s.Setup.Disputekeeper.SetBlockInfo(s.Setup.Ctx, d.HashId)
+	err = s.Setup.Disputekeeper.SetBlockInfo(s.Setup.Ctx, d.DisputeId)
 	s.NoError(err)
 
 	s.NoError(dispute.CheckOpenDisputesForExpiration(s.Setup.Ctx, s.Setup.Disputekeeper))
@@ -457,7 +457,7 @@ func (s *IntegrationTestSuite) TestExecuteVoteNoQuorumInvalid() {
 	dispute, err := s.Setup.Disputekeeper.Disputes.Get(s.Setup.Ctx, 1)
 	s.NoError(err)
 	// set block info directly for ease (need validators to call endblocker)
-	err = s.Setup.Disputekeeper.SetBlockInfo(s.Setup.Ctx, dispute.HashId)
+	err = s.Setup.Disputekeeper.SetBlockInfo(s.Setup.Ctx, dispute.DisputeId)
 	s.NoError(err)
 
 	vote := []types.MsgVote{
@@ -552,7 +552,7 @@ func (s *IntegrationTestSuite) TestExecuteVoteSupport() {
 	dispute, err := s.Setup.Disputekeeper.Disputes.Get(s.Setup.Ctx, 1)
 	s.NoError(err)
 	// set block info directly for ease (need validators to call endblocker)
-	err = s.Setup.Disputekeeper.SetBlockInfo(s.Setup.Ctx, dispute.HashId)
+	err = s.Setup.Disputekeeper.SetBlockInfo(s.Setup.Ctx, dispute.DisputeId)
 	s.NoError(err)
 
 	votersBalanceBefore := map[string]sdk.Coin{
@@ -715,7 +715,7 @@ func (s *IntegrationTestSuite) TestExecuteVoteAgainst() {
 	dispute, err := s.Setup.Disputekeeper.Disputes.Get(s.Setup.Ctx, 1)
 	s.NoError(err)
 	// set block info directly for ease (need validators to call endblocker)
-	err = s.Setup.Disputekeeper.SetBlockInfo(s.Setup.Ctx, dispute.HashId)
+	err = s.Setup.Disputekeeper.SetBlockInfo(s.Setup.Ctx, dispute.DisputeId)
 	s.NoError(err)
 
 	votersBalanceBefore := map[string]sdk.Coin{
@@ -884,7 +884,7 @@ func (s *IntegrationTestSuite) TestDisputeFiveRounds5thRdNewPayer() {
 	// get dispute to set block info
 	dispute, err := s.Setup.Disputekeeper.Disputes.Get(s.Setup.Ctx, 1)
 	s.NoError(err)
-	err = s.Setup.Disputekeeper.SetBlockInfo(s.Setup.Ctx, dispute.HashId)
+	err = s.Setup.Disputekeeper.SetBlockInfo(s.Setup.Ctx, dispute.DisputeId)
 	s.NoError(err)
 
 	// assert fee is correct
@@ -1271,7 +1271,7 @@ func (s *IntegrationTestSuite) TestDisputeFiveRounds1Payer() {
 	// get dispute to set block info
 	dispute, err := s.Setup.Disputekeeper.Disputes.Get(s.Setup.Ctx, 1)
 	s.NoError(err)
-	err = s.Setup.Disputekeeper.SetBlockInfo(s.Setup.Ctx, dispute.HashId)
+	err = s.Setup.Disputekeeper.SetBlockInfo(s.Setup.Ctx, dispute.DisputeId)
 	s.NoError(err)
 
 	// assert fee is correct
@@ -1665,7 +1665,7 @@ func (s *IntegrationTestSuite) TestDisputeFiveRoundsTwoFeePayers() {
 	// get dispute to set block info
 	dispute, err := s.Setup.Disputekeeper.Disputes.Get(s.Setup.Ctx, 1)
 	s.NoError(err)
-	err = s.Setup.Disputekeeper.SetBlockInfo(s.Setup.Ctx, dispute.HashId)
+	err = s.Setup.Disputekeeper.SetBlockInfo(s.Setup.Ctx, dispute.DisputeId)
 	s.NoError(err)
 
 	// assert fee is correct
@@ -2293,7 +2293,7 @@ func (s *IntegrationTestSuite) TestNoQorumSingleRound() {
 	dispute, err := s.Setup.Disputekeeper.Disputes.Get(s.Setup.Ctx, 1)
 	s.NoError(err)
 	// set block info directly for ease (need validators to call endblocker)
-	err = s.Setup.Disputekeeper.SetBlockInfo(s.Setup.Ctx, dispute.HashId)
+	err = s.Setup.Disputekeeper.SetBlockInfo(s.Setup.Ctx, dispute.DisputeId)
 	s.NoError(err)
 
 	teamAddr, err := s.Setup.Disputekeeper.GetTeamAddress(s.Setup.Ctx)
@@ -2376,7 +2376,7 @@ func (s *IntegrationTestSuite) TestDisputeButNoVotes() {
 	dispute, err := s.Setup.Disputekeeper.Disputes.Get(s.Setup.Ctx, 1)
 	s.NoError(err)
 	// set block info directly for ease (need validators to call endblocker)
-	err = s.Setup.Disputekeeper.SetBlockInfo(s.Setup.Ctx, dispute.HashId)
+	err = s.Setup.Disputekeeper.SetBlockInfo(s.Setup.Ctx, dispute.DisputeId)
 	s.NoError(err)
 
 	// forward time to expire dispute

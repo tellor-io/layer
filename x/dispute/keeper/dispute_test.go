@@ -337,12 +337,17 @@ func (s *KeeperTestSuite) TestAddDisputeRound() {
 	s.Equal(dispute1.HashId, dispute2.HashId)
 	s.True(dispute2.Open)
 	s.Equal(uint64(2), dispute2.DisputeRound)
-	s.Equal(roundOneBlock, dispute2.BlockNumber)
+	s.Equal(roundOneBlock, dispute1.BlockNumber)
+	s.Equal(roundTwoStartBlock, dispute2.BlockNumber)
 	s.Equal(roundTwoStartBlock, dispute2.DisputeStartBlock)
 
-	blockInfo, err := s.disputeKeeper.BlockInfo.Get(s.ctx, dispute2.HashId)
+	// The round-1 snapshot stays on the hash key. Round 2 is not snapshotted
+	// until EndBlocker, so it must not reuse round 1's totals in the opening block.
+	blockInfo, err := s.disputeKeeper.BlockInfo.Get(s.ctx, dispute1.HashId)
 	s.NoError(err)
 	s.Equal(roundOneBlockInfo, blockInfo)
+	_, err = s.disputeKeeper.GetBlockInfo(s.ctx, dispute2)
+	s.ErrorIs(err, collections.ErrNotFound)
 }
 
 func (s *KeeperTestSuite) TestSetBlockInfo() {
@@ -350,13 +355,13 @@ func (s *KeeperTestSuite) TestSetBlockInfo() {
 	dispute := s.dispute(s.ctx)
 	s.reporterKeeper.On("TotalReporterPower", s.ctx).Return(math.NewInt(1), nil)
 	s.oracleKeeper.On("GetTotalTips", s.ctx).Return(math.NewInt(1), nil)
-	s.NoError(s.disputeKeeper.SetBlockInfo(s.ctx, dispute.HashId))
+	s.NoError(s.disputeKeeper.SetBlockInfo(s.ctx, dispute.DisputeId))
 
 	expectedBlockInfo := types.BlockInfo{
 		TotalReporterPower: math.NewInt(1),
 		TotalUserTips:      math.NewInt(1),
 	}
-	blockInfo, err := s.disputeKeeper.BlockInfo.Get(s.ctx, dispute.HashId)
+	blockInfo, err := s.disputeKeeper.GetBlockInfo(s.ctx, dispute)
 	s.NoError(err)
 	s.Equal(expectedBlockInfo, blockInfo)
 }
@@ -418,4 +423,45 @@ func (s *KeeperTestSuite) TestHasUnclaimedStakeFee() {
 	s.True(unclaimed(payer))
 	s.NoError(s.disputeKeeper.DisputeFeePayer.Remove(s.ctx, payerKey))
 	s.False(unclaimed(payer))
+}
+
+func (s *KeeperTestSuite) TestCalculateRewardUsesEachRoundBlockNumber() {
+	voter := sample.AccAddressBytes()
+	// Past rounds freeze tips at their own heights. The final dispute's height is
+	// 2000; a lookup there walks back to 80. Summing both rounds at 2000 yields
+	// user power 160 and reward 160. The real heights yield 5+80 and reward 85.
+	s.NoError(s.disputeKeeper.Disputes.Set(s.ctx, 1, types.Dispute{
+		DisputeId:   1,
+		BlockNumber: 10,
+	}))
+	s.NoError(s.disputeKeeper.Disputes.Set(s.ctx, 2, types.Dispute{
+		DisputeId:   2,
+		BlockNumber: 50,
+	}))
+	s.NoError(s.disputeKeeper.Disputes.Set(s.ctx, 3, types.Dispute{
+		DisputeId:      3,
+		BlockNumber:    2000,
+		PrevDisputeIds: []uint64{1, 2},
+		VoterReward:    math.NewInt(85),
+	}))
+	s.NoError(s.disputeKeeper.Votes.Set(s.ctx, 3, types.Vote{Id: 3, Executed: true}))
+	for _, id := range []uint64{1, 2} {
+		s.NoError(s.disputeKeeper.Voter.Set(s.ctx, collections.Join(id, voter.Bytes()), types.Voter{
+			Vote:          types.VoteEnum_VOTE_SUPPORT,
+			ReporterPower: math.ZeroInt(),
+		}))
+	}
+	s.NoError(s.disputeKeeper.VoteCountsByGroup.Set(s.ctx, 1, types.StakeholderVoteCounts{
+		Users: types.VoteCounts{Support: 5},
+	}))
+	s.NoError(s.disputeKeeper.VoteCountsByGroup.Set(s.ctx, 2, types.StakeholderVoteCounts{
+		Users: types.VoteCounts{Support: 80},
+	}))
+	s.oracleKeeper.On("GetTipsAtBlockForTipper", s.ctx, uint64(10), voter).Return(math.NewInt(5), nil).Once()
+	s.oracleKeeper.On("GetTipsAtBlockForTipper", s.ctx, uint64(50), voter).Return(math.NewInt(80), nil).Once()
+
+	reward, err := s.disputeKeeper.CalculateReward(s.ctx, voter, 3)
+	s.NoError(err)
+	s.Equal(math.NewInt(85), reward)
+	s.oracleKeeper.AssertExpectations(s.T())
 }

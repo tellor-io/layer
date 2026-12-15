@@ -145,12 +145,22 @@ func ExportGenesis(ctx sdk.Context, k keeper.Keeper) *types.GenesisState {
 				panic(err)
 			}
 
-			// get block info for this dispute
-			block, err := k.BlockInfo.Get(ctx, dispute.HashId)
+			// Persist the store key in HashId. Rounds share a report hash, so writing
+			// that hash collapses their snapshots. A missing snapshot (a round opened
+			// at this height) skips this row, same as a missing voter, and export
+			// continues with the rest of the dispute.
+			block, err := k.GetBlockInfo(ctx, dispute)
 			if err != nil {
-				panic(err)
+				if !errors.Is(err, collections.ErrNotFound) {
+					panic(err)
+				}
+			} else {
+				storeKey, err := blockInfoStoreKey(ctx, k, dispute)
+				if err != nil {
+					panic(err)
+				}
+				blockInfo = append(blockInfo, &types.BlockInfoStateEntry{HashId: storeKey, BlockInfo: &block})
 			}
-			blockInfo = append(blockInfo, &types.BlockInfoStateEntry{HashId: dispute.HashId, BlockInfo: &block})
 
 			// add the Dispute Fee Payers for this dispute
 			rng := collections.NewPrefixedPairRange[uint64, []byte](dispute.DisputeId)
@@ -232,6 +242,21 @@ func ExportGenesis(ctx sdk.Context, k keeper.Keeper) *types.GenesisState {
 	// this line is used by starport scaffolding # genesis/module/export
 
 	return genesis
+}
+
+// blockInfoStoreKey is the key GetBlockInfo read. The proto field stays named
+// HashId; the bytes are DisputeBlockInfoKey when that row exists, otherwise the
+// legacy report hash.
+func blockInfoStoreKey(ctx sdk.Context, k keeper.Keeper, dispute types.Dispute) ([]byte, error) {
+	idKey := keeper.DisputeBlockInfoKey(dispute.DisputeId)
+	has, err := k.BlockInfo.Has(ctx, idKey)
+	if err != nil {
+		return nil, err
+	}
+	if has {
+		return idKey, nil
+	}
+	return append([]byte(nil), dispute.HashId...), nil
 }
 
 func ExportModuleData(ctx sdk.Context, k keeper.Keeper) {
@@ -385,7 +410,8 @@ func ExportModuleData(ctx sdk.Context, k keeper.Keeper) {
 		panic(err)
 	}
 	for ; iterBlockInfo.Valid(); iterBlockInfo.Next() {
-		hash_id, err := iterBlockInfo.Key()
+		// Same key genesis persists in HashId: the id key, or the report hash.
+		storeKey, err := iterBlockInfo.Key()
 		if err != nil {
 			panic(err)
 		}
@@ -394,7 +420,7 @@ func ExportModuleData(ctx sdk.Context, k keeper.Keeper) {
 		if err != nil {
 			panic(err)
 		}
-		err = writer.WriteArrayItem(&types.BlockInfoStateEntry{HashId: hash_id, BlockInfo: &info})
+		err = writer.WriteArrayItem(&types.BlockInfoStateEntry{HashId: storeKey, BlockInfo: &info})
 		if err != nil {
 			panic(err)
 		}

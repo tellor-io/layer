@@ -130,6 +130,61 @@ func (s *TestSuite) TestEndBlockerPrunesSwitchHistoryToOldestOpenDispute() {
 	require.NoError(dispute.EndBlocker(ctx, k))
 }
 
+func (s *TestSuite) TestEndBlockerSnapshotsRoundAtItsBlockNumber() {
+	require := require.New(s.T())
+	k := s.disputeKeeper
+	ctx := s.ctx.WithBlockHeight(200)
+	hashID := []byte("stable-dispute-hash")
+	roundOneInfo := types.BlockInfo{
+		TotalReporterPower: math.NewInt(111),
+		TotalUserTips:      math.NewInt(222),
+	}
+
+	require.NoError(k.Disputes.Set(ctx, 1, types.Dispute{
+		DisputeId:         1,
+		DisputeRound:      1,
+		Open:              true,
+		HashId:            hashID,
+		BlockNumber:       100,
+		DisputeStartBlock: 100,
+	}))
+	require.NoError(k.Disputes.Set(ctx, 2, types.Dispute{
+		DisputeId:         2,
+		DisputeRound:      2,
+		Open:              true,
+		HashId:            hashID,
+		BlockNumber:       200,
+		DisputeStartBlock: 200,
+	}))
+	require.NoError(k.BlockInfo.Set(ctx, hashID, roundOneInfo))
+	s.reporterKeeper.On("TotalReporterPower", mock.Anything).Return(math.NewInt(333), nil).Once()
+	s.oracleKeeper.On("GetTotalTips", mock.Anything).Return(math.NewInt(444), nil).Once()
+	s.reporterKeeper.On("PruneSelectorSwitches", mock.Anything, uint64(100), 100).Return(nil).Once()
+
+	require.NoError(dispute.EndBlocker(ctx, k))
+
+	roundOne, err := k.Disputes.Get(ctx, 1)
+	require.NoError(err)
+	gotRoundOne, err := k.GetBlockInfo(ctx, roundOne)
+	require.NoError(err)
+	require.Equal(roundOneInfo, gotRoundOne)
+
+	legacy, err := k.BlockInfo.Get(ctx, hashID)
+	require.NoError(err)
+	require.Equal(roundOneInfo, legacy)
+
+	roundTwo, err := k.Disputes.Get(ctx, 2)
+	require.NoError(err)
+	gotRoundTwo, err := k.GetBlockInfo(ctx, roundTwo)
+	require.NoError(err)
+	require.Equal(types.BlockInfo{
+		TotalReporterPower: math.NewInt(333),
+		TotalUserTips:      math.NewInt(444),
+	}, gotRoundTwo)
+	s.reporterKeeper.AssertExpectations(s.T())
+	s.oracleKeeper.AssertExpectations(s.T())
+}
+
 func (s *TestSuite) TestEndBlockerDoesNotSnapshotLaterRoundStartBlock() {
 	require := require.New(s.T())
 	k := s.disputeKeeper
@@ -140,21 +195,31 @@ func (s *TestSuite) TestEndBlockerDoesNotSnapshotLaterRoundStartBlock() {
 		TotalUserTips:      math.NewInt(222),
 	}
 
-	require.NoError(k.Disputes.Set(ctx, 2, types.Dispute{
+	round := types.Dispute{
 		DisputeId:         2,
 		DisputeRound:      2,
 		Open:              true,
 		HashId:            hashID,
 		BlockNumber:       100,
 		DisputeStartBlock: 200,
-	}))
+	}
+	require.NoError(k.Disputes.Set(ctx, 2, round))
 	require.NoError(k.BlockInfo.Set(ctx, hashID, blockInfo))
 	s.reporterKeeper.On("PruneSelectorSwitches", mock.Anything, uint64(100), 100).Return(nil).Once()
 
 	require.NoError(dispute.EndBlocker(ctx, k))
-	got, err := k.BlockInfo.Get(ctx, hashID)
+
+	hasIDKey, err := k.BlockInfo.Has(ctx, keeper.DisputeBlockInfoKey(2))
+	require.NoError(err)
+	require.False(hasIDKey)
+	got, err := k.GetBlockInfo(ctx, round)
 	require.NoError(err)
 	require.Equal(blockInfo, got)
+	hashGot, err := k.BlockInfo.Get(ctx, hashID)
+	require.NoError(err)
+	require.Equal(blockInfo, hashGot)
+	s.reporterKeeper.AssertNumberOfCalls(s.T(), "TotalReporterPower", 0)
+	s.oracleKeeper.AssertNumberOfCalls(s.T(), "GetTotalTips", 0)
 	s.reporterKeeper.AssertExpectations(s.T())
 }
 
