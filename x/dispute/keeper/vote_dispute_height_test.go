@@ -150,6 +150,10 @@ func (s *KeeperTestSuite) TestDisputeHeight_PendingSelfDemotionHasNoGroupPower()
 
 // TestDisputeHeight_SelectorSwitchUnfinishedHasNoPower is a normal selector whose
 // switch was unfinished at the dispute height, including one that completes later.
+// That selector's vote is zero while the switch is unfinished. The same interval
+// has no reporter-group owner for the stake: scheduling dropped it from the
+// outgoing snapshot, and the destination counts it only on a snapshot after
+// finalization. A height read uses the newest snapshot in the dispute block.
 func (s *KeeperTestSuite) TestDisputeHeight_SelectorSwitchUnfinishedHasNoPower() {
 	require := s.Require()
 	k := s.disputeKeeper

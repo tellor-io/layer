@@ -1,6 +1,7 @@
 package keeper_test
 
 import (
+	"bytes"
 	"errors"
 	"testing"
 	"time"
@@ -1421,4 +1422,321 @@ func TestReporterStakeCacheHitIgnoresSameTotalMove(t *testing.T) {
 	require.Equal(t, valA.Bytes(), loaded.TokenOrigins[0].ValidatorAddress)
 	require.Equal(t, rowsBefore, countStakeSnapshots(t, k, ctx))
 	sk.AssertNotCalled(t, "IterateDelegatorDelegations", mock.Anything, selector, mock.Anything)
+}
+
+func originsFor(snap types.DelegationsAmounts, selector sdk.AccAddress) []*types.TokenOriginInfo {
+	var got []*types.TokenOriginInfo
+	for _, origin := range snap.TokenOrigins {
+		if origin != nil && bytes.Equal(origin.DelegatorAddress, selector.Bytes()) {
+			got = append(got, origin)
+		}
+	}
+	return got
+}
+
+// TestSnapshotReporterStakeNow writes the current walk, not a subtraction from
+// the previous snapshot, and leaves that older row in place.
+func TestSnapshotReporterStakeNow(t *testing.T) {
+	k, sk, _, _, _, ctx, _ := setupKeeper(t)
+	now := time.Now().UTC().Truncate(time.Second)
+	ctx = ctx.WithBlockTime(now).WithBlockHeight(20)
+
+	reporter := sample.AccAddressBytes()
+	stay := sample.AccAddressBytes()
+	departing := sample.AccAddressBytes()
+	locked := sample.AccAddressBytes()
+	destination := sample.AccAddressBytes()
+	valStay := sdk.ValAddress(sample.AccAddressBytes())
+	valDep1 := sdk.ValAddress(sample.AccAddressBytes())
+	valDep2 := sdk.ValAddress(sample.AccAddressBytes())
+	staleStay := math.NewInt(100)
+	currentStay := math.NewInt(250)
+	dep1 := math.NewInt(400)
+	dep2 := math.NewInt(500)
+	oldTotal := staleStay.Add(dep1).Add(dep2)
+	futureLock := now.Add(2 * time.Hour)
+	oldReward := math.LegacyNewDec(40)
+
+	require.NoError(t, k.Reporters.Set(ctx, reporter, types.NewReporter(types.DefaultMinCommissionRate, types.DefaultMinLoya, "reporter")))
+	staySel := types.NewSelection(reporter, 1)
+	staySel.DisputeLockedUntil = now.Add(-time.Hour)
+	require.NoError(t, k.Selectors.Set(ctx, stay, staySel))
+	require.NoError(t, k.Selectors.Set(ctx, departing, types.NewSelection(reporter, 2)))
+	lockedSel := types.NewSelection(reporter, 1)
+	lockedSel.LockedUntilTime = futureLock
+	require.NoError(t, k.Selectors.Set(ctx, locked, lockedSel))
+	require.NoError(t, k.OutgoingPendingSwitches.Set(ctx, collections.Join(reporter.Bytes(), departing.Bytes()), types.PendingSwitchEntry{
+		ToReporter:  destination.Bytes(),
+		UnlockBlock: 1000,
+	}))
+
+	oldKey := collections.Join3(reporter.Bytes(), uint64(5), uint64(1))
+	oldSnap := types.DelegationsAmounts{
+		Total: oldTotal,
+		TokenOrigins: []*types.TokenOriginInfo{
+			{DelegatorAddress: stay.Bytes(), ValidatorAddress: valStay.Bytes(), Amount: staleStay},
+			{DelegatorAddress: departing.Bytes(), ValidatorAddress: valDep1.Bytes(), Amount: dep1},
+			{DelegatorAddress: departing.Bytes(), ValidatorAddress: valDep2.Bytes(), Amount: dep2},
+		},
+	}
+	require.NoError(t, k.StakeSnapshots.Set(ctx, oldKey, oldSnap))
+	require.NoError(t, k.ReporterPeriodData.Set(ctx, reporter, types.PeriodRewardData{
+		Selectors: []*types.SelectorShare{
+			{SelectorAddress: stay.Bytes(), Amount: staleStay},
+			{SelectorAddress: departing.Bytes(), Amount: dep1.Add(dep2)},
+		},
+		Total:        oldTotal,
+		RewardAmount: oldReward,
+		Hash:         []byte("stale"),
+	}))
+	require.NoError(t, k.FlagStakeRecalc(ctx, reporter))
+	require.NoError(t, k.RecalcAtTime.Set(ctx, reporter.Bytes(), now.Add(-time.Hour).Unix()))
+	require.NoError(t, k.LastValSetUpdateHeight.Set(ctx, uint64(ctx.BlockHeight())))
+
+	del, val := bondedDelegation(stay, valStay, currentStay)
+	validatorSet := new(mocks.ValidatorSet)
+	sk.On("GetValidatorSet").Return(validatorSet)
+	validatorSet.On("MaxValidators", mock.Anything).Return(uint32(100), nil)
+	sk.On("GetValidator", mock.Anything, valStay).Return(val, nil)
+	sk.On("IterateDelegatorDelegations", mock.Anything, stay, mock.AnythingOfType("func(types.Delegation) bool")).Return(nil).Run(func(args mock.Arguments) {
+		fn := args.Get(2).(func(stakingtypes.Delegation) bool)
+		fn(del)
+	})
+
+	require.NoError(t, k.SnapshotReporterStakeNow(ctx, reporter))
+
+	storedOld, err := k.StakeSnapshots.Get(ctx, oldKey)
+	require.NoError(t, err)
+	require.Equal(t, oldTotal, storedOld.Total)
+	require.Len(t, storedOld.TokenOrigins, 3)
+
+	latest, err := k.GetDelegationsAmount(ctx, reporter.Bytes(), uint64(ctx.BlockHeight()))
+	require.NoError(t, err)
+	require.False(t, latest.Total.IsNil())
+	require.Equal(t, currentStay, latest.Total)
+	require.Len(t, originsFor(latest, stay), 1)
+	require.Equal(t, currentStay, originsFor(latest, stay)[0].Amount)
+	require.Equal(t, valStay.Bytes(), originsFor(latest, stay)[0].ValidatorAddress)
+	require.Empty(t, originsFor(latest, departing))
+	require.Empty(t, originsFor(latest, locked))
+	require.Equal(t, []uint64{1}, stakeSnapshotVersions(t, k, ctx, reporter.Bytes(), uint64(ctx.BlockHeight())))
+
+	atOld, err := k.GetReporterTokensAtBlock(ctx, reporter.Bytes(), 5)
+	require.NoError(t, err)
+	require.Equal(t, oldTotal, atOld)
+	atNew, err := k.GetReporterTokensAtBlock(ctx, reporter.Bytes(), uint64(ctx.BlockHeight()))
+	require.NoError(t, err)
+	require.Equal(t, currentStay, atNew)
+
+	flagged, err := k.StakeRecalcFlag.Has(ctx, reporter.Bytes())
+	require.NoError(t, err)
+	require.False(t, flagged)
+	recalcAt, err := k.RecalcAtTime.Get(ctx, reporter.Bytes())
+	require.NoError(t, err)
+	require.Equal(t, futureLock.Unix(), recalcAt)
+
+	period, err := k.ReporterPeriodData.Get(ctx, reporter)
+	require.NoError(t, err)
+	require.Equal(t, currentStay, period.Total)
+	require.True(t, period.RewardAmount.IsZero())
+	require.Len(t, period.Selectors, 1)
+	require.Equal(t, stay.Bytes(), period.Selectors[0].SelectorAddress)
+	require.Equal(t, currentStay, period.Selectors[0].Amount)
+
+	queued, err := k.DistributionQueue.Get(ctx, 0)
+	require.NoError(t, err)
+	require.Equal(t, oldTotal, queued.Total)
+	require.True(t, queued.RewardAmount.Equal(oldReward))
+	require.Len(t, queued.Selectors, 2)
+
+	// A matching walk still appends. The report path would reuse the previous row.
+	require.NoError(t, k.SnapshotReporterStakeNow(ctx, reporter))
+	require.Equal(t, []uint64{1, 2}, stakeSnapshotVersions(t, k, ctx, reporter.Bytes(), uint64(ctx.BlockHeight())))
+	_, err = k.DistributionQueue.Get(ctx, 1)
+	require.ErrorIs(t, err, collections.ErrNotFound)
+	flagged, err = k.StakeRecalcFlag.Has(ctx, reporter.Bytes())
+	require.NoError(t, err)
+	require.False(t, flagged)
+}
+
+func TestSnapshotReporterStakeNowZeroTotal(t *testing.T) {
+	k, sk, _, _, _, ctx, _ := setupKeeper(t)
+	ctx = ctx.WithBlockTime(time.Now()).WithBlockHeight(8)
+
+	reporter := sample.AccAddressBytes()
+	departing := sample.AccAddressBytes()
+	destination := sample.AccAddressBytes()
+	require.NoError(t, k.Reporters.Set(ctx, reporter, types.NewReporter(types.DefaultMinCommissionRate, types.DefaultMinLoya, "reporter")))
+	require.NoError(t, k.Selectors.Set(ctx, departing, types.NewSelection(reporter, 1)))
+	require.NoError(t, k.OutgoingPendingSwitches.Set(ctx, collections.Join(reporter.Bytes(), departing.Bytes()), types.PendingSwitchEntry{
+		ToReporter:  destination.Bytes(),
+		UnlockBlock: 100,
+	}))
+	require.NoError(t, k.FlagStakeRecalc(ctx, reporter))
+
+	validatorSet := new(mocks.ValidatorSet)
+	sk.On("GetValidatorSet").Return(validatorSet)
+	validatorSet.On("MaxValidators", mock.Anything).Return(uint32(100), nil)
+
+	require.NoError(t, k.SnapshotReporterStakeNow(ctx, reporter))
+
+	snap, err := k.GetDelegationsAmount(ctx, reporter.Bytes(), uint64(ctx.BlockHeight()))
+	require.NoError(t, err)
+	require.False(t, snap.Total.IsNil())
+	require.True(t, snap.Total.IsZero())
+	require.Empty(t, snap.TokenOrigins)
+
+	tokens, err := k.GetReporterTokensAtBlock(ctx, reporter.Bytes(), uint64(ctx.BlockHeight()))
+	require.NoError(t, err)
+	require.True(t, tokens.IsZero())
+
+	flagged, err := k.StakeRecalcFlag.Has(ctx, reporter.Bytes())
+	require.NoError(t, err)
+	require.False(t, flagged)
+	period, err := k.ReporterPeriodData.Get(ctx, reporter)
+	require.NoError(t, err)
+	require.True(t, period.Total.IsZero())
+	require.Empty(t, period.Selectors)
+}
+
+func TestSnapshotReporterStakeNowLeavesPendingSwitches(t *testing.T) {
+	k, sk, _, _, _, ctx, _ := setupKeeper(t)
+	ctx = ctx.WithBlockTime(time.Now()).WithBlockHeight(100)
+
+	reporter := sample.AccAddressBytes()
+	target := sample.AccAddressBytes()
+	source := sample.AccAddressBytes()
+	incoming := sample.AccAddressBytes()
+	rep := types.NewReporter(types.DefaultMinCommissionRate, types.DefaultMinLoya, "reporter")
+	require.NoError(t, k.Reporters.Set(ctx, reporter, rep))
+	require.NoError(t, k.Reporters.Set(ctx, target, rep))
+	require.NoError(t, k.Reporters.Set(ctx, source, rep))
+	require.NoError(t, k.Selectors.Set(ctx, reporter, types.NewSelection(reporter, 1)))
+	require.NoError(t, k.Selectors.Set(ctx, incoming, types.NewSelection(source, 1)))
+
+	selfKey := collections.Join(reporter.Bytes(), reporter.Bytes())
+	require.NoError(t, k.OutgoingPendingSwitches.Set(ctx, selfKey, types.PendingSwitchEntry{
+		ToReporter:  target.Bytes(),
+		UnlockBlock: 1,
+	}))
+	require.NoError(t, k.IncomingPendingSwitchIdx.Set(ctx, collections.Join(target.Bytes(), reporter.Bytes()), reporter.Bytes()))
+	inKey := collections.Join(source.Bytes(), incoming.Bytes())
+	require.NoError(t, k.OutgoingPendingSwitches.Set(ctx, inKey, types.PendingSwitchEntry{
+		ToReporter:  reporter.Bytes(),
+		UnlockBlock: 1,
+	}))
+	require.NoError(t, k.IncomingPendingSwitchIdx.Set(ctx, collections.Join(reporter.Bytes(), incoming.Bytes()), source.Bytes()))
+	require.NoError(t, k.ReporterPendingSwitchHeads.Set(ctx, reporter.Bytes(), types.ReporterPendingSwitchHead{
+		OutgoingCount:     1,
+		OutgoingMinUnlock: 1,
+		IncomingCount:     1,
+		IncomingMinUnlock: 1,
+	}))
+
+	validatorSet := new(mocks.ValidatorSet)
+	sk.On("GetValidatorSet").Return(validatorSet)
+	validatorSet.On("MaxValidators", mock.Anything).Return(uint32(100), nil)
+
+	require.NoError(t, k.SnapshotReporterStakeNow(ctx, reporter))
+
+	hasSelf, err := k.OutgoingPendingSwitches.Has(ctx, selfKey)
+	require.NoError(t, err)
+	require.True(t, hasSelf)
+	hasIncoming, err := k.OutgoingPendingSwitches.Has(ctx, inKey)
+	require.NoError(t, err)
+	require.True(t, hasIncoming)
+	hasReporter, err := k.Reporters.Has(ctx, reporter.Bytes())
+	require.NoError(t, err)
+	require.True(t, hasReporter)
+	sel, err := k.Selectors.Get(ctx, incoming.Bytes())
+	require.NoError(t, err)
+	require.Equal(t, source.Bytes(), sel.Reporter)
+
+	_, _, _, _, err = k.GetReporterStake(ctx, reporter)
+	require.ErrorIs(t, err, types.ErrReporterSelfDemoting)
+	_, err = k.ReporterStake(ctx, reporter, []byte("qid"))
+	require.ErrorIs(t, err, types.ErrReporterSelfDemoting)
+	hasSelf, err = k.OutgoingPendingSwitches.Has(ctx, selfKey)
+	require.NoError(t, err)
+	require.True(t, hasSelf)
+}
+
+func TestSnapshotReporterStakeNowJailed(t *testing.T) {
+	k, sk, _, _, _, ctx, _ := setupKeeper(t)
+	ctx = ctx.WithBlockHeight(4)
+
+	reporter := sample.AccAddressBytes()
+	selector := sample.AccAddressBytes()
+	valAddr := sdk.ValAddress(sample.AccAddressBytes())
+	amount := math.NewInt(80)
+	jailed := types.NewReporter(types.DefaultMinCommissionRate, types.DefaultMinLoya, "jailed")
+	jailed.Jailed = true
+	require.NoError(t, k.Reporters.Set(ctx, reporter, jailed))
+	require.NoError(t, k.Selectors.Set(ctx, selector, types.NewSelection(reporter, 1)))
+	require.NoError(t, k.FlagStakeRecalc(ctx, reporter))
+
+	del, val := bondedDelegation(selector, valAddr, amount)
+	validatorSet := new(mocks.ValidatorSet)
+	sk.On("GetValidatorSet").Return(validatorSet)
+	validatorSet.On("MaxValidators", mock.Anything).Return(uint32(100), nil)
+	sk.On("GetValidator", mock.Anything, valAddr).Return(val, nil)
+	sk.On("IterateDelegatorDelegations", mock.Anything, selector, mock.AnythingOfType("func(types.Delegation) bool")).Return(nil).Run(func(args mock.Arguments) {
+		fn := args.Get(2).(func(stakingtypes.Delegation) bool)
+		fn(del)
+	})
+
+	require.NoError(t, k.SnapshotReporterStakeNow(ctx, reporter))
+	snap, err := k.GetDelegationsAmount(ctx, reporter.Bytes(), uint64(ctx.BlockHeight()))
+	require.NoError(t, err)
+	require.Equal(t, amount, snap.Total)
+	flagged, err := k.StakeRecalcFlag.Has(ctx, reporter.Bytes())
+	require.NoError(t, err)
+	require.False(t, flagged)
+
+	require.NoError(t, k.FlagStakeRecalc(ctx, reporter))
+	_, _, _, _, err = k.GetReporterStake(ctx, reporter)
+	require.ErrorIs(t, err, types.ErrReporterJailed)
+	_, _, _, _, err = k.GetReporterStakeView(ctx, reporter)
+	require.ErrorIs(t, err, types.ErrReporterJailed)
+	_, err = k.ReporterStake(ctx, reporter, []byte("qid"))
+	require.ErrorIs(t, err, types.ErrReporterJailed)
+}
+
+func TestSnapshotReporterStakeNowCleanupBounded(t *testing.T) {
+	k, _, _, _, _, ctx, _ := setupKeeper(t)
+	ctx = ctx.WithBlockTime(time.Now()).WithBlockHeight(500)
+	reporter := sample.AccAddressBytes()
+	require.NoError(t, k.Reporters.Set(ctx, reporter, types.NewReporter(types.DefaultMinCommissionRate, types.DefaultMinLoya, "reporter")))
+
+	oldCount := keeper.MaxStakeSnapshotCleanup + 5
+	for i := 1; i <= oldCount; i++ {
+		require.NoError(t, k.StakeSnapshots.Set(ctx, collections.Join3(reporter.Bytes(), uint64(i), uint64(i)), types.DelegationsAmounts{Total: math.OneInt()}))
+	}
+	oracleKeeper := mocks.NewOracleKeeper(t)
+	oracleKeeper.On("GetBlockHeightFromTimestamp", mock.Anything, ctx.BlockTime().Add(-keeper.StakeSnapshotRetention)).Return(uint64(250), nil)
+	k.SetOracleKeeper(oracleKeeper)
+
+	require.NoError(t, k.SnapshotReporterStakeNow(ctx, reporter))
+
+	require.Equal(t, oldCount-keeper.MaxStakeSnapshotCleanup+1, countStakeSnapshots(t, k, ctx))
+	_, err := k.StakeSnapshots.Get(ctx, collections.Join3(reporter.Bytes(), uint64(1), uint64(1)))
+	require.Error(t, err)
+	_, err = k.StakeSnapshots.Get(ctx, collections.Join3(reporter.Bytes(), uint64(oldCount), uint64(oldCount)))
+	require.NoError(t, err)
+	latest, err := k.GetDelegationsAmount(ctx, reporter.Bytes(), uint64(ctx.BlockHeight()))
+	require.NoError(t, err)
+	require.True(t, latest.Total.IsZero())
+}
+
+func stakeSnapshotVersions(t *testing.T, k keeper.Keeper, ctx sdk.Context, reporter []byte, block uint64) []uint64 {
+	t.Helper()
+	var versions []uint64
+	err := k.StakeSnapshots.Walk(ctx, nil, func(key collections.Triple[[]byte, uint64, uint64], _ types.DelegationsAmounts) (bool, error) {
+		if bytes.Equal(key.K1(), reporter) && key.K2() == block {
+			versions = append(versions, key.K3())
+		}
+		return false, nil
+	})
+	require.NoError(t, err)
+	return versions
 }

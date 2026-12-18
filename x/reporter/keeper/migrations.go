@@ -5,6 +5,7 @@ import (
 
 	"github.com/spf13/viper"
 	"github.com/tellor-io/layer/x/reporter/migrations/fork"
+	v2 "github.com/tellor-io/layer/x/reporter/migrations/v2"
 
 	sdk "github.com/cosmos/cosmos-sdk/types"
 )
@@ -34,4 +35,12 @@ func (m Migrator) MigrateFork(ctx sdk.Context) error {
 		m.keeper.cdc,
 		pathToFile,
 	)
+}
+
+// Migrate1to2 appends one stake-correction snapshot per reporter that still
+// holds a copied selector and flags each corrected reporter so the next report
+// recalculates live stake. Disputes opened before this block keep the snapshot
+// they already read.
+func (m Migrator) Migrate1to2(ctx sdk.Context) error {
+	return v2.MigrateStore(ctx, m.keeper.storeService, m.keeper.cdc)
 }

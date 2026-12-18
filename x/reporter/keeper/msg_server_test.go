@@ -2,6 +2,7 @@ package keeper_test
 
 import (
 	"bytes"
+	"context"
 	"testing"
 	"time"
 
@@ -14,6 +15,7 @@ import (
 
 	"cosmossdk.io/collections"
 	"cosmossdk.io/math"
+	storetypes "cosmossdk.io/store/types"
 
 	sdk "github.com/cosmos/cosmos-sdk/types"
 	stakingtypes "github.com/cosmos/cosmos-sdk/x/staking/types"
@@ -23,6 +25,79 @@ func setupMsgServer(tb testing.TB) (keeper.Keeper, *mocks.StakingKeeper, *mocks.
 	tb.Helper()
 	k, sk, bk, rk, ak, ctx, _ := setupKeeper(tb)
 	return k, sk, bk, rk, ak, keeper.NewMsgServerImpl(k), ctx
+}
+
+// mockMaxValidators lets a stake walk read the bonded-validator cap. Selectors
+// with an outgoing switch are skipped after this call.
+func mockMaxValidators(sk *mocks.StakingKeeper) {
+	validatorSet := new(mocks.ValidatorSet)
+	sk.On("GetValidatorSet").Return(validatorSet).Maybe()
+	validatorSet.On("MaxValidators", mock.Anything).Return(uint32(100), nil).Maybe()
+}
+
+// holdSwitchPending raises a scheduled handoff's unlock so a later report does not finalize it.
+// The default oracle mock returns unlock 0, which finalizes on the next block.
+func holdSwitchPending(t *testing.T, k keeper.Keeper, ctx sdk.Context, from, selector sdk.AccAddress, unlock uint64) {
+	t.Helper()
+	pk := collections.Join(from.Bytes(), selector.Bytes())
+	entry, err := k.OutgoingPendingSwitches.Get(ctx, pk)
+	require.NoError(t, err)
+	entry.UnlockBlock = unlock
+	require.NoError(t, k.OutgoingPendingSwitches.Set(ctx, pk, entry))
+
+	sel, err := k.Selectors.Get(ctx, selector)
+	require.NoError(t, err)
+	sel.SwitchOutLockedUntilBlock = unlock
+	require.NoError(t, k.Selectors.Set(ctx, selector, sel))
+
+	fromHead, err := k.ReporterPendingSwitchHeads.Get(ctx, from.Bytes())
+	require.NoError(t, err)
+	fromHead.OutgoingMinUnlock = unlock
+	require.NoError(t, k.ReporterPendingSwitchHeads.Set(ctx, from.Bytes(), fromHead))
+
+	toHead, err := k.ReporterPendingSwitchHeads.Get(ctx, entry.ToReporter)
+	require.NoError(t, err)
+	toHead.IncomingMinUnlock = unlock
+	require.NoError(t, k.ReporterPendingSwitchHeads.Set(ctx, entry.ToReporter, toHead))
+}
+
+// mockBondedStake serves one bonded delegation per selector. The returned counter
+// increments on every delegation walk, including HasMin and stake snapshots.
+func mockBondedStake(sk *mocks.StakingKeeper, amountOf func(sdk.AccAddress) math.Int) *int {
+	mockMaxValidators(sk)
+	walks := 0
+	sk.On("GetValidator", mock.Anything, mock.Anything).Return(func(_ context.Context, val sdk.ValAddress) stakingtypes.Validator {
+		amt := amountOf(sdk.AccAddress(val))
+		return stakingtypes.Validator{
+			OperatorAddress: val.String(),
+			Status:          stakingtypes.Bonded,
+			Tokens:          amt,
+			DelegatorShares: amt.ToLegacyDec(),
+		}
+	}, nil).Maybe()
+	sk.On("IterateDelegatorDelegations", mock.Anything, mock.Anything, mock.AnythingOfType("func(types.Delegation) bool")).
+		Return(nil).
+		Run(func(args mock.Arguments) {
+			walks++
+			del := args.Get(1).(sdk.AccAddress)
+			fn := args.Get(2).(func(stakingtypes.Delegation) bool)
+			amt := amountOf(del)
+			fn(stakingtypes.Delegation{
+				DelegatorAddress: del.String(),
+				ValidatorAddress: sdk.ValAddress(del).String(),
+				Shares:           amt.ToLegacyDec(),
+			})
+		}).Maybe()
+	return &walks
+}
+
+func selectorShareAmount(shares []*types.SelectorShare, addr sdk.AccAddress) (math.Int, bool) {
+	for _, share := range shares {
+		if share != nil && bytes.Equal(share.SelectorAddress, addr.Bytes()) {
+			return share.Amount, true
+		}
+	}
+	return math.Int{}, false
 }
 
 func TestMsgServer(t *testing.T) {
@@ -253,6 +328,7 @@ func TestSwitchReporter(t *testing.T) {
 		}
 	})
 	// no previous reports
+	mockMaxValidators(sk)
 	_, err = ms.SwitchReporter(ctx, &types.MsgSwitchReporter{SelectorAddress: selector.String(), ReporterAddress: reporter2.String()})
 	require.NoError(t, err)
 
@@ -416,6 +492,7 @@ func TestSwitchReporterReplacesPendingTargetKeepsUnlock(t *testing.T) {
 		}
 	})
 
+	mockMaxValidators(sk)
 	_, err := ms.SwitchReporter(ctx, &types.MsgSwitchReporter{SelectorAddress: sel.String(), ReporterAddress: r2.String()})
 	require.NoError(t, err)
 	latest, ok, err := k.LatestSelectorSwitch(ctx, sel)
@@ -490,6 +567,7 @@ func TestSwitchReporterRejectsSelfSwitchAfterSelectingAndCreatingReporter(t *tes
 	})
 	require.NoError(t, err)
 
+	mockMaxValidators(sk)
 	_, err = ms.CreateReporter(ctx, &types.MsgCreateReporter{
 		ReporterAddress:   selector.String(),
 		CommissionRate:    types.DefaultMinCommissionRate,
@@ -616,6 +694,7 @@ func TestRemoveSelectorRejectsPendingSwitch(t *testing.T) {
 	}
 	sk.On("IterateDelegatorDelegations", ctx, selector, mock.AnythingOfType("func(types.Delegation) bool")).
 		Return(nil).Run(mockSelectorBondedDelegations)
+	mockMaxValidators(sk)
 
 	_, err := ms.SwitchReporter(ctx, &types.MsgSwitchReporter{SelectorAddress: selector.String(), ReporterAddress: reporter2.String()})
 	require.NoError(t, err)
@@ -678,6 +757,7 @@ func TestRemoveSelectorFinalizesPendingSwitchWhenUnlockReached(t *testing.T) {
 			}
 		}
 	})
+	mockMaxValidators(sk)
 
 	_, err := ms.SwitchReporter(ctx, &types.MsgSwitchReporter{SelectorAddress: selector.String(), ReporterAddress: reporter2.String()})
 	require.NoError(t, err)
@@ -806,6 +886,314 @@ func TestEditReporter(t *testing.T) {
 	require.Equal(t, newReporter2.Moniker, "caleb")
 	require.Equal(t, newReporter2.CommissionRate, newReporter.CommissionRate.Add(math.LegacyMustNewDecFromStr("0.01")))
 	require.Equal(t, newReporter2.MinTokensRequired, newReporter.MinTokensRequired.Add(math.NewInt(1_000)))
+}
+
+func TestCreateReporterFromSelectorWritesOutgoingSnapshot(t *testing.T) {
+	k, sk, _, _, _, ms, ctx := setupMsgServer(t)
+	ctx = ctx.WithBlockTime(time.Now()).WithBlockHeight(6)
+
+	from := sample.AccAddressBytes()
+	selector := sample.AccAddressBytes()
+	stayAmt := math.NewInt(2_000_000)
+	selectorAmt := math.NewInt(1_000_000)
+	require.NoError(t, k.Reporters.Set(ctx, from, types.NewReporter(types.DefaultMinCommissionRate, types.DefaultMinLoya, "from")))
+	require.NoError(t, k.Selectors.Set(ctx, from, types.NewSelection(from, 1)))
+	require.NoError(t, k.Selectors.Set(ctx, selector, types.NewSelection(from, 1)))
+	mockBondedStake(sk, func(addr sdk.AccAddress) math.Int {
+		if addr.Equals(from) {
+			return stayAmt
+		}
+		return selectorAmt
+	})
+
+	_, err := ms.CreateReporter(ctx, &types.MsgCreateReporter{
+		ReporterAddress:   selector.String(),
+		CommissionRate:    types.DefaultMinCommissionRate,
+		MinTokensRequired: types.DefaultMinLoya,
+		Moniker:           "selector",
+	})
+	require.NoError(t, err)
+
+	snap, err := k.GetDelegationsAmount(ctx, from.Bytes(), uint64(ctx.BlockHeight()))
+	require.NoError(t, err)
+	require.True(t, snap.Total.Equal(stayAmt))
+	require.Empty(t, originsFor(snap, selector))
+	require.Len(t, originsFor(snap, from), 1)
+	require.Empty(t, stakeSnapshotVersions(t, k, ctx, selector.Bytes(), uint64(ctx.BlockHeight())))
+
+	selection, err := k.Selectors.Get(ctx, selector)
+	require.NoError(t, err)
+	require.Equal(t, from.Bytes(), selection.Reporter)
+	hasPending, err := k.OutgoingPendingSwitches.Has(ctx, collections.Join(from.Bytes(), selector.Bytes()))
+	require.NoError(t, err)
+	require.True(t, hasPending)
+
+	flagged, err := k.StakeRecalcFlag.Has(ctx, from.Bytes())
+	require.NoError(t, err)
+	require.False(t, flagged)
+	flagged, err = k.StakeRecalcFlag.Has(ctx, selector.Bytes())
+	require.NoError(t, err)
+	require.True(t, flagged)
+}
+
+func TestSwitchReporterSameTargetWritesNothing(t *testing.T) {
+	k, sk, _, _, _, ms, ctx := setupMsgServer(t)
+	ctx = ctx.WithBlockTime(time.Now()).WithBlockHeight(8)
+	selector, from, to := sample.AccAddressBytes(), sample.AccAddressBytes(), sample.AccAddressBytes()
+	require.NoError(t, k.Reporters.Set(ctx, from, types.NewReporter(types.DefaultMinCommissionRate, types.DefaultMinLoya, "from")))
+	require.NoError(t, k.Reporters.Set(ctx, to, types.NewReporter(types.DefaultMinCommissionRate, types.DefaultMinLoya, "to")))
+	require.NoError(t, k.Selectors.Set(ctx, selector, types.NewSelection(from, 1)))
+	mockBondedStake(sk, func(sdk.AccAddress) math.Int { return math.NewInt(1_000_000) })
+
+	msg := &types.MsgSwitchReporter{SelectorAddress: selector.String(), ReporterAddress: to.String()}
+	_, err := ms.SwitchReporter(ctx, msg)
+	require.NoError(t, err)
+	require.Equal(t, 1, countStakeSnapshots(t, k, ctx))
+	require.NoError(t, k.FlagStakeRecalc(ctx, from))
+
+	ctx = ctx.WithEventManager(sdk.NewEventManager())
+	_, err = ms.SwitchReporter(ctx, msg)
+	require.NoError(t, err)
+	require.Equal(t, 1, countStakeSnapshots(t, k, ctx))
+	flagged, err := k.StakeRecalcFlag.Has(ctx, from.Bytes())
+	require.NoError(t, err)
+	require.True(t, flagged, "same-target resend must not clear a recalc flag")
+	for _, ev := range ctx.EventManager().Events() {
+		require.NotEqual(t, "switched_reporter", ev.Type)
+	}
+	selection, err := k.Selectors.Get(ctx, selector)
+	require.NoError(t, err)
+	require.Equal(t, from.Bytes(), selection.Reporter)
+	entry, err := k.OutgoingPendingSwitches.Get(ctx, collections.Join(from.Bytes(), selector.Bytes()))
+	require.NoError(t, err)
+	require.Equal(t, to.Bytes(), entry.ToReporter)
+}
+
+func TestSwitchReporterRetargetDoesNotSnapshotOutgoing(t *testing.T) {
+	k, sk, _, _, _, ms, ctx := setupMsgServer(t)
+	ctx = ctx.WithBlockTime(time.Now()).WithBlockHeight(9)
+	selector := sample.AccAddressBytes()
+	from, r2, r3, r4 := sample.AccAddressBytes(), sample.AccAddressBytes(), sample.AccAddressBytes(), sample.AccAddressBytes()
+	stayAmt := math.NewInt(2_000_000)
+	selectorAmt := math.NewInt(1_000_000)
+	rep := func(moniker string) types.OracleReporter {
+		return types.NewReporter(types.DefaultMinCommissionRate, types.DefaultMinLoya, moniker)
+	}
+	require.NoError(t, k.Reporters.Set(ctx, from, rep("from")))
+	require.NoError(t, k.Reporters.Set(ctx, r2, rep("r2")))
+	require.NoError(t, k.Reporters.Set(ctx, r3, rep("r3")))
+	require.NoError(t, k.Reporters.Set(ctx, r4, rep("r4")))
+	require.NoError(t, k.Selectors.Set(ctx, from, types.NewSelection(from, 1)))
+	require.NoError(t, k.Selectors.Set(ctx, selector, types.NewSelection(from, 1)))
+	mockBondedStake(sk, func(addr sdk.AccAddress) math.Int {
+		if addr.Equals(from) {
+			return stayAmt
+		}
+		return selectorAmt
+	})
+
+	_, err := ms.SwitchReporter(ctx, &types.MsgSwitchReporter{SelectorAddress: selector.String(), ReporterAddress: r2.String()})
+	require.NoError(t, err)
+	require.Equal(t, 1, countStakeSnapshots(t, k, ctx))
+	period, err := k.ReporterPeriodData.Get(ctx, from)
+	require.NoError(t, err)
+	require.True(t, period.Total.Equal(stayAmt))
+	_, found := selectorShareAmount(period.Selectors, selector)
+	require.False(t, found)
+	began, ok, err := k.LatestSelectorSwitch(ctx, selector)
+	require.NoError(t, err)
+	require.True(t, ok)
+	pk := collections.Join(from.Bytes(), selector.Bytes())
+	first, err := k.OutgoingPendingSwitches.Get(ctx, pk)
+	require.NoError(t, err)
+
+	require.NoError(t, k.StakeRecalcFlag.Remove(ctx, r2.Bytes()))
+	_, err = ms.SwitchReporter(ctx, &types.MsgSwitchReporter{SelectorAddress: selector.String(), ReporterAddress: r3.String()})
+	require.NoError(t, err)
+
+	require.Equal(t, 1, countStakeSnapshots(t, k, ctx))
+	snap, err := k.GetDelegationsAmount(ctx, from.Bytes(), uint64(ctx.BlockHeight()))
+	require.NoError(t, err)
+	require.True(t, snap.Total.Equal(stayAmt))
+	require.Empty(t, originsFor(snap, selector))
+	periodAfter, err := k.ReporterPeriodData.Get(ctx, from)
+	require.NoError(t, err)
+	require.True(t, periodAfter.Total.Equal(period.Total))
+	require.True(t, periodAfter.RewardAmount.Equal(period.RewardAmount))
+	require.Equal(t, period.Hash, periodAfter.Hash)
+	flagged, err := k.StakeRecalcFlag.Has(ctx, from.Bytes())
+	require.NoError(t, err)
+	require.False(t, flagged, "retarget must not set the outgoing recalc flag")
+	flagged, err = k.StakeRecalcFlag.Has(ctx, r2.Bytes())
+	require.NoError(t, err)
+	require.True(t, flagged, "retarget flags the previous destination")
+	flagged, err = k.StakeRecalcFlag.Has(ctx, r3.Bytes())
+	require.NoError(t, err)
+	require.True(t, flagged, "retarget flags the new destination")
+	second, err := k.OutgoingPendingSwitches.Get(ctx, pk)
+	require.NoError(t, err)
+	require.Equal(t, first.UnlockBlock, second.UnlockBlock)
+	require.Equal(t, r3.Bytes(), second.ToReporter)
+	latest, ok, err := k.LatestSelectorSwitch(ctx, selector)
+	require.NoError(t, err)
+	require.True(t, ok)
+	require.Equal(t, began.BeganHeight, latest.BeganHeight)
+	require.Zero(t, latest.CompletedHeight)
+	selection, err := k.Selectors.Get(ctx, selector)
+	require.NoError(t, err)
+	require.Equal(t, from.Bytes(), selection.Reporter)
+
+	require.NoError(t, k.FlagStakeRecalc(ctx, from))
+	_, err = ms.SwitchReporter(ctx, &types.MsgSwitchReporter{SelectorAddress: selector.String(), ReporterAddress: r4.String()})
+	require.NoError(t, err)
+	require.Equal(t, 1, countStakeSnapshots(t, k, ctx))
+	flagged, err = k.StakeRecalcFlag.Has(ctx, from.Bytes())
+	require.NoError(t, err)
+	require.True(t, flagged, "a flag set after the first snapshot stays set across a retarget")
+	snap, err = k.GetDelegationsAmount(ctx, from.Bytes(), uint64(ctx.BlockHeight()))
+	require.NoError(t, err)
+	require.Empty(t, originsFor(snap, selector))
+}
+
+func TestSwitchReporterMissingOutgoingRowSkipsSnapshot(t *testing.T) {
+	k, sk, _, _, _, ms, ctx := setupMsgServer(t)
+	ctx = ctx.WithBlockTime(time.Now()).WithBlockHeight(5)
+	selector, from, to := sample.AccAddressBytes(), sample.AccAddressBytes(), sample.AccAddressBytes()
+	require.NoError(t, k.Reporters.Set(ctx, to, types.NewReporter(types.DefaultMinCommissionRate, types.DefaultMinLoya, "to")))
+	require.NoError(t, k.Selectors.Set(ctx, selector, types.NewSelection(from, 1)))
+	stored := types.DelegationsAmounts{
+		Total: math.NewInt(999),
+		TokenOrigins: []*types.TokenOriginInfo{{
+			DelegatorAddress: selector.Bytes(),
+			ValidatorAddress: sdk.ValAddress(selector).Bytes(),
+			Amount:           math.NewInt(999),
+		}},
+	}
+	oldKey := collections.Join3(from.Bytes(), uint64(4), uint64(1))
+	require.NoError(t, k.StakeSnapshots.Set(ctx, oldKey, stored))
+	mockBondedStake(sk, func(sdk.AccAddress) math.Int { return math.NewInt(1_000_000) })
+
+	_, err := ms.SwitchReporter(ctx, &types.MsgSwitchReporter{SelectorAddress: selector.String(), ReporterAddress: to.String()})
+	require.NoError(t, err)
+	require.Equal(t, []uint64{1}, stakeSnapshotVersions(t, k, ctx, from.Bytes(), 4))
+	require.Empty(t, stakeSnapshotVersions(t, k, ctx, from.Bytes(), uint64(ctx.BlockHeight())))
+	got, err := k.StakeSnapshots.Get(ctx, oldKey)
+	require.NoError(t, err)
+	require.True(t, got.Total.Equal(stored.Total))
+	flagged, err := k.StakeRecalcFlag.Has(ctx, from.Bytes())
+	require.NoError(t, err)
+	require.False(t, flagged)
+
+	ctx = ctx.WithBlockHeight(ctx.BlockHeight() + 1)
+	_, err = k.ReporterStake(ctx, to, nil)
+	require.NoError(t, err)
+	selection, err := k.Selectors.Get(ctx, selector)
+	require.NoError(t, err)
+	require.Equal(t, to.Bytes(), selection.Reporter)
+	got, err = k.StakeSnapshots.Get(ctx, oldKey)
+	require.NoError(t, err)
+	require.True(t, got.Total.Equal(stored.Total))
+	require.Empty(t, stakeSnapshotVersions(t, k, ctx, from.Bytes(), uint64(ctx.BlockHeight())))
+}
+
+func TestSwitchReporterScheduleSnapshotReusedUntilValsetUpdate(t *testing.T) {
+	k, sk, _, _, _, ms, ctx := setupMsgServer(t)
+	ctx = ctx.WithBlockTime(time.Now()).WithBlockHeight(20)
+	from, to := sample.AccAddressBytes(), sample.AccAddressBytes()
+	stay, departing := sample.AccAddressBytes(), sample.AccAddressBytes()
+	stayAmt := math.NewInt(250)
+	departAmt := math.NewInt(1_000_000)
+	require.NoError(t, k.Reporters.Set(ctx, from, types.NewReporter(types.DefaultMinCommissionRate, types.DefaultMinLoya, "from")))
+	require.NoError(t, k.Reporters.Set(ctx, to, types.NewReporter(types.DefaultMinCommissionRate, types.DefaultMinLoya, "to")))
+	require.NoError(t, k.Selectors.Set(ctx, stay, types.NewSelection(from, 1)))
+	require.NoError(t, k.Selectors.Set(ctx, departing, types.NewSelection(from, 1)))
+	require.NoError(t, k.LastValSetUpdateHeight.Set(ctx, 1))
+	walks := mockBondedStake(sk, func(addr sdk.AccAddress) math.Int {
+		if addr.Equals(stay) {
+			return stayAmt
+		}
+		return departAmt
+	})
+
+	_, err := ms.SwitchReporter(ctx, &types.MsgSwitchReporter{SelectorAddress: departing.String(), ReporterAddress: to.String()})
+	require.NoError(t, err)
+	holdSwitchPending(t, k, ctx, from, departing, 1_000)
+	snap, err := k.GetDelegationsAmount(ctx, from.Bytes(), uint64(ctx.BlockHeight()))
+	require.NoError(t, err)
+	require.True(t, snap.Total.Equal(stayAmt))
+	require.Empty(t, originsFor(snap, departing))
+	require.Len(t, originsFor(snap, stay), 1)
+	flagged, err := k.StakeRecalcFlag.Has(ctx, from.Bytes())
+	require.NoError(t, err)
+	require.False(t, flagged)
+	flagged, err = k.StakeRecalcFlag.Has(ctx, to.Bytes())
+	require.NoError(t, err)
+	require.True(t, flagged)
+	walksAfterSchedule := *walks
+
+	ctx = ctx.WithBlockHeight(21)
+	stake, ref, err := k.ReporterStakeWithSnapshot(ctx, from)
+	require.NoError(t, err)
+	require.True(t, stake.Equal(stayAmt))
+	require.Equal(t, uint64(20), ref.Block)
+	require.Equal(t, walksAfterSchedule, *walks, "the next report reuses the schedule snapshot")
+	require.Equal(t, []uint64{1}, stakeSnapshotVersions(t, k, ctx, from.Bytes(), 20))
+
+	require.NoError(t, k.LastValSetUpdateHeight.Set(ctx, 20))
+	stayAmt = math.NewInt(900)
+	ctx = ctx.WithBlockHeight(22)
+	stake, ref, err = k.ReporterStakeWithSnapshot(ctx, from)
+	require.NoError(t, err)
+	require.True(t, stake.Equal(stayAmt))
+	require.Equal(t, uint64(22), ref.Block)
+	require.Greater(t, *walks, walksAfterSchedule)
+	latest, err := k.GetDelegationsAmount(ctx, from.Bytes(), 22)
+	require.NoError(t, err)
+	require.Empty(t, originsFor(latest, departing))
+	previous, err := k.GetDelegationsAmount(ctx, from.Bytes(), 20)
+	require.NoError(t, err)
+	require.True(t, previous.Total.Equal(math.NewInt(250)))
+}
+
+func TestSwitchReporterGasAtMaxSelectors(t *testing.T) {
+	one := switchReporterGas(t, 1)
+	full := switchReporterGas(t, int(types.DefaultMaxSelectors))
+	require.Greater(t, full, one, "walking every selector at the cap costs more than one selector")
+	require.Less(t, full, uint64(100_000_000), "a switch at MaxSelectors must fit in a block")
+}
+
+func switchReporterGas(t *testing.T, selectors int) uint64 {
+	t.Helper()
+	k, sk, _, _, _, ms, ctx := setupMsgServer(t)
+	ctx = ctx.WithBlockTime(time.Now()).WithBlockHeight(3)
+	from, to := sample.AccAddressBytes(), sample.AccAddressBytes()
+	amount := math.NewInt(1_000_000)
+	require.NoError(t, k.Reporters.Set(ctx, from, types.NewReporter(types.DefaultMinCommissionRate, types.DefaultMinLoya, "from")))
+	require.NoError(t, k.Reporters.Set(ctx, to, types.NewReporter(types.DefaultMinCommissionRate, types.DefaultMinLoya, "to")))
+	mockBondedStake(sk, func(sdk.AccAddress) math.Int { return amount })
+
+	addrs := make([]sdk.AccAddress, selectors)
+	for i := range addrs {
+		addrs[i] = sample.AccAddressBytes()
+		require.NoError(t, k.Selectors.Set(ctx, addrs[i], types.NewSelection(from, 1)))
+	}
+
+	ctx = ctx.WithGasMeter(storetypes.NewInfiniteGasMeter())
+	start := ctx.GasMeter().GasConsumed()
+	_, err := ms.SwitchReporter(ctx, &types.MsgSwitchReporter{
+		SelectorAddress: addrs[0].String(),
+		ReporterAddress: to.String(),
+	})
+	require.NoError(t, err)
+	used := ctx.GasMeter().GasConsumed() - start
+
+	snap, err := k.GetDelegationsAmount(ctx, from.Bytes(), uint64(ctx.BlockHeight()))
+	require.NoError(t, err)
+	require.False(t, snap.Total.IsNil())
+	require.True(t, snap.Total.Equal(amount.MulRaw(int64(selectors-1))))
+	require.Empty(t, originsFor(snap, addrs[0]))
+	require.Len(t, snap.TokenOrigins, selectors-1)
+	return used
 }
 
 func BenchmarkCreateReporter(b *testing.B) {

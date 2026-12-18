@@ -1437,7 +1437,7 @@ func (s *IntegrationTestSuite) TestDisputeVoteReadsSelectorSwitchHistory() {
 		counted, err := s.Setup.Reporterkeeper.GetDelegatorTokensFromReporterAtBlock(
 			s.Setup.Ctx, selector.Bytes(), reporterA.Bytes(), disputeBlock)
 		s.NoError(err)
-		s.True(counted.IsPositive())
+		s.True(counted.IsZero(), "scheduling writes an outgoing snapshot that excludes the selector")
 
 		disputeID := s.openDisputeAt(disputeBlock)
 		power, err := s.Setup.Disputekeeper.SetVoterReporterStake(
@@ -1452,22 +1452,13 @@ func (s *IntegrationTestSuite) TestDisputeVoteReadsSelectorSwitchHistory() {
 		s.requireNoReserve(reporterA, disputeID)
 		s.requireNoReserve(reporterB, disputeID)
 
-		s.NoError(s.Setup.Disputekeeper.VoteCountsByGroup.Set(s.Setup.Ctx, disputeID, disputetypes.StakeholderVoteCounts{
-			Reporters: disputetypes.VoteCounts{Support: counted.Uint64()},
-		}))
-		old := disputetypes.Voter{
-			Vote:          disputetypes.VoteEnum_VOTE_SUPPORT,
-			VoterPower:    counted,
-			ReporterPower: counted,
-		}
-		s.storeCountedVote(disputeID, selector, counted, disputetypes.VoteEnum_VOTE_SUPPORT)
-		moved, err := s.Setup.Disputekeeper.SetVoterReporterStake(
-			s.Setup.Ctx, disputeID, selector, disputeBlock, disputetypes.VoteEnum_VOTE_INVALID, &old, nil)
+		// The switch was unfinished at open, so a later vote still reads zero.
+		// Reporter A no longer lists the selector at the dispute height.
+		again, err := s.Setup.Disputekeeper.SetVoterReporterStake(
+			s.Setup.Ctx, disputeID, selector, disputeBlock, disputetypes.VoteEnum_VOTE_INVALID, nil, nil)
 		s.NoError(err)
-		s.True(moved.Equal(counted))
-		tally, err := s.Setup.Disputekeeper.VoteCountsByGroup.Get(s.Setup.Ctx, disputeID)
-		s.NoError(err)
-		s.Equal(disputetypes.VoteCounts{Invalid: counted.Uint64()}, tally.Reporters)
+		s.True(again.IsZero())
+		s.requireNoVoter(selector, disputeID)
 		s.requireNoReserve(reporterA, disputeID)
 		s.requireNoReserve(reporterB, disputeID)
 	})
@@ -1555,21 +1546,15 @@ func (s *IntegrationTestSuite) TestDisputeVoteReadsSelectorSwitchHistory() {
 		s.NoError(err)
 		s.True(own.IsPositive())
 
-		// A demoted before reporting, so there is no report snapshot of the selector on A.
-		// Seed that open-height stake. The switch rows themselves come from SwitchReporter and CreateReporter.
-		selectorTokens := math.NewInt(7)
-		s.NoError(s.Setup.Reporterkeeper.ReportByBlock.Set(
-			s.Setup.Ctx,
-			collections.Join3(reporterA.Bytes(), disputeBlock, []byte("open-height")),
-			reportertypes.DelegationsAmounts{
-				TokenOrigins: []*reportertypes.TokenOriginInfo{{
-					DelegatorAddress: selector.Bytes(),
-					ValidatorAddress: sdk.ValAddress(reporterA).Bytes(),
-					Amount:           selectorTokens,
-				}},
-				Total: selectorTokens,
-			},
-		))
+		// Self-demotion at height 5 wrote a versioned snapshot for A. Dispute-height
+		// reads prefer that snapshot over ReportByBlock.
+		selectorTokens, err := s.Setup.Reporterkeeper.GetDelegatorTokensFromReporterAtBlock(
+			s.Setup.Ctx, selector.Bytes(), reporterA.Bytes(), disputeBlock)
+		s.NoError(err)
+		s.True(selectorTokens.IsPositive(), "selector was still on A at the dispute height")
+		snapA, err := s.Setup.Reporterkeeper.GetDelegationsAmount(s.Setup.Ctx, reporterA.Bytes(), disputeBlock)
+		s.NoError(err)
+		s.True(snapA.Total.Equal(selectorTokens))
 
 		maxCommit, err := s.Setup.Oraclekeeper.GetMaxOpenCommitmentForReporter(s.Setup.Ctx, reporterB.Bytes())
 		s.NoError(err)
@@ -1621,4 +1606,117 @@ func (s *IntegrationTestSuite) TestDisputeVoteReadsSelectorSwitchHistory() {
 		s.Equal(own.Uint64(), tally.Reporters.Support)
 		s.Equal(selectorTokens.Uint64(), tally.Reporters.Against)
 	})
+}
+
+func (s *IntegrationTestSuite) selectorStakeAt(reporter, selector sdk.AccAddress, block uint64) math.Int {
+	s.T().Helper()
+	amt, err := s.Setup.Reporterkeeper.GetDelegatorTokensFromReporterAtBlock(
+		s.Setup.Ctx, selector.Bytes(), reporter.Bytes(), block)
+	s.NoError(err)
+	return amt
+}
+
+func (s *IntegrationTestSuite) requireOneSelectorOwner(reporters []sdk.AccAddress, selector sdk.AccAddress, block uint64, want math.Int) {
+	s.T().Helper()
+	owners := 0
+	for _, rep := range reporters {
+		amt := s.selectorStakeAt(rep, selector, block)
+		if amt.IsPositive() {
+			owners++
+			s.True(amt.Equal(want), "the owner snapshot keeps the selector amount")
+		}
+	}
+	s.Equal(1, owners)
+}
+
+// TestReporterSwitchMultiHopHasOneVoteOwner schedules R1 -> R2 -> R3.
+// Each schedule drops the selector from the reporter just left. Until R3 snapshots,
+// no reporter holds a copy and the selector has zero group power. After that snapshot,
+// one owner remains, including once switch history is pruned and the selector unbonds.
+func (s *IntegrationTestSuite) TestReporterSwitchMultiHopHasOneVoteOwner() {
+	reporterA, reporterB, reporterC, selector, _, queryID := s.reporterSwitchFixture()
+	msgServer := reporterkeeper.NewMsgServerImpl(s.Setup.Reporterkeeper)
+	reporters := []sdk.AccAddress{reporterA, reporterB, reporterC}
+	rk := s.Setup.Reporterkeeper
+
+	s.Setup.Ctx = s.Setup.Ctx.WithBlockHeight(10).WithBlockTime(time.Now())
+	totalA, err := rk.ReporterStake(s.Setup.Ctx, reporterA, queryID)
+	s.NoError(err)
+	selectorAmt := s.selectorStakeAt(reporterA, selector, 10)
+	s.True(selectorAmt.IsPositive())
+	s.True(totalA.GT(selectorAmt))
+
+	s.Setup.Ctx = s.Setup.Ctx.WithBlockHeight(11)
+	_, err = msgServer.SwitchReporter(s.Setup.Ctx, &reportertypes.MsgSwitchReporter{
+		SelectorAddress: selector.String(),
+		ReporterAddress: reporterB.String(),
+	})
+	s.NoError(err)
+	s.True(s.selectorStakeAt(reporterA, selector, 10).Equal(selectorAmt), "a height before scheduling keeps the old snapshot")
+	s.True(s.selectorStakeAt(reporterA, selector, 11).IsZero(), "scheduling R1 -> R2 removes the selector from R1")
+	s.True(s.selectorStakeAt(reporterB, selector, 11).IsZero())
+	leftA, err := rk.GetReporterTokensAtBlock(s.Setup.Ctx, reporterA.Bytes(), 11)
+	s.NoError(err)
+	s.True(leftA.Equal(totalA.Sub(selectorAmt)))
+
+	s.Setup.Ctx = s.Setup.Ctx.WithBlockHeight(12)
+	totalB, err := rk.ReporterStake(s.Setup.Ctx, reporterB, queryID)
+	s.NoError(err)
+	s.True(s.selectorStakeAt(reporterB, selector, 12).Equal(selectorAmt))
+	s.True(totalB.GT(selectorAmt))
+	s.True(s.selectorStakeAt(reporterA, selector, 12).IsZero())
+
+	s.Setup.Ctx = s.Setup.Ctx.WithBlockHeight(13)
+	_, err = msgServer.SwitchReporter(s.Setup.Ctx, &reportertypes.MsgSwitchReporter{
+		SelectorAddress: selector.String(),
+		ReporterAddress: reporterC.String(),
+	})
+	s.NoError(err)
+	s.True(s.selectorStakeAt(reporterB, selector, 12).Equal(selectorAmt))
+	s.True(s.selectorStakeAt(reporterB, selector, 13).IsZero(), "scheduling R2 -> R3 removes the selector from R2")
+	s.True(s.selectorStakeAt(reporterA, selector, 13).IsZero())
+	s.True(s.selectorStakeAt(reporterC, selector, 13).IsZero())
+
+	disputeBlock := uint64(13)
+	disputeID := s.openDisputeAt(disputeBlock)
+	for _, rep := range reporters {
+		group, groupErr := rk.GetReporterTokensAtBlock(s.Setup.Ctx, rep.Bytes(), disputeBlock)
+		s.NoError(groupErr)
+		s.True(s.selectorStakeAt(rep, selector, disputeBlock).IsZero())
+		power, voteErr := s.Setup.Disputekeeper.SetVoterReporterStake(
+			s.Setup.Ctx, disputeID, rep, disputeBlock, disputetypes.VoteEnum_VOTE_SUPPORT, nil, nil)
+		s.NoError(voteErr)
+		s.True(power.Equal(group), "reporter group power is the snapshot, which has no copy of the selector")
+		s.storeCountedVote(disputeID, rep, power, disputetypes.VoteEnum_VOTE_SUPPORT)
+	}
+	selectorPower, err := s.Setup.Disputekeeper.SetVoterReporterStake(
+		s.Setup.Ctx, disputeID, selector, disputeBlock, disputetypes.VoteEnum_VOTE_AGAINST, nil, nil)
+	s.NoError(err)
+	s.True(selectorPower.IsZero(), "a pending handoff gives the selector zero reporter-group power")
+
+	s.Setup.Ctx = s.Setup.Ctx.WithBlockHeight(14)
+	_, err = rk.ReporterStake(s.Setup.Ctx, reporterC, queryID)
+	s.NoError(err)
+	s.requireOneSelectorOwner(reporters, selector, 14, selectorAmt)
+
+	s.NoError(rk.PruneSelectorSwitches(s.Setup.Ctx, 14, 50))
+	_, err = rk.SelectorReporterSwitches.Get(s.Setup.Ctx, selector.Bytes())
+	s.ErrorIs(err, collections.ErrNotFound)
+	s.requireOneSelectorOwner(reporters, selector, 14, selectorAmt)
+
+	val := sdk.ValAddress(reporterA)
+	validator, err := s.Setup.Stakingkeeper.GetValidator(s.Setup.Ctx, val)
+	s.NoError(err)
+	del, err := s.Setup.Stakingkeeper.GetDelegation(s.Setup.Ctx, selector, val)
+	s.NoError(err)
+	amt := validator.TokensFromShares(del.Shares).TruncateInt()
+	stakingMsgServer := stakingkeeper.NewMsgServerImpl(s.Setup.Stakingkeeper)
+	_, err = stakingMsgServer.Undelegate(s.Setup.Ctx, stakingtypes.NewMsgUndelegate(
+		selector.String(), val.String(), sdk.NewCoin(s.Setup.Denom, amt),
+	))
+	s.NoError(err)
+	s.requireOneSelectorOwner(reporters, selector, 14, selectorAmt)
+	sel, err := rk.Selectors.Get(s.Setup.Ctx, selector.Bytes())
+	s.NoError(err)
+	s.True(bytes.Equal(sel.Reporter, reporterC.Bytes()))
 }
