@@ -209,7 +209,7 @@ func (k Keeper) finalizePendingSwitch(ctx context.Context, from, selector []byte
 	// it found it. The destination flag makes the report that just finalized the
 	// switch include the arriving selector: needsStakeRecalc runs after this.
 	// Self-demotion has already snapshotted the reporters whose joins were
-	// cancelled and deleted this reporter.
+	// canceled and deleted this reporter.
 	return k.FlagStakeRecalc(ctx, sdk.AccAddress(to))
 }
 

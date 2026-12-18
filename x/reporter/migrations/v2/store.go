@@ -341,7 +341,7 @@ func subtractPositive(total, amount math.Int) (math.Int, error) {
 	}
 	next, err := total.SafeSub(amount)
 	if err != nil {
-		return math.Int{}, fmt.Errorf("%w: %s", ErrStakeCorrectionUnderflow, err)
+		return math.Int{}, fmt.Errorf("%w: %w", ErrStakeCorrectionUnderflow, err)
 	}
 	if next.IsNegative() {
 		return math.Int{}, fmt.Errorf("%w: total %s cannot subtract %s", ErrStakeCorrectionUnderflow, total, amount)
