@@ -1437,7 +1437,7 @@ func (s *IntegrationTestSuite) TestDisputeVoteReadsSelectorSwitchHistory() {
 		counted, err := s.Setup.Reporterkeeper.GetDelegatorTokensFromReporterAtBlock(
 			s.Setup.Ctx, selector.Bytes(), reporterA.Bytes(), disputeBlock)
 		s.NoError(err)
-		s.True(counted.IsPositive())
+		s.True(counted.IsZero(), "scheduling writes an outgoing snapshot that excludes the selector")
 
 		disputeID := s.openDisputeAt(disputeBlock)
 		power, err := s.Setup.Disputekeeper.SetVoterReporterStake(
@@ -1452,22 +1452,13 @@ func (s *IntegrationTestSuite) TestDisputeVoteReadsSelectorSwitchHistory() {
 		s.requireNoReserve(reporterA, disputeID)
 		s.requireNoReserve(reporterB, disputeID)
 
-		s.NoError(s.Setup.Disputekeeper.VoteCountsByGroup.Set(s.Setup.Ctx, disputeID, disputetypes.StakeholderVoteCounts{
-			Reporters: disputetypes.VoteCounts{Support: counted.Uint64()},
-		}))
-		old := disputetypes.Voter{
-			Vote:          disputetypes.VoteEnum_VOTE_SUPPORT,
-			VoterPower:    counted,
-			ReporterPower: counted,
-		}
-		s.storeCountedVote(disputeID, selector, counted, disputetypes.VoteEnum_VOTE_SUPPORT)
-		moved, err := s.Setup.Disputekeeper.SetVoterReporterStake(
-			s.Setup.Ctx, disputeID, selector, disputeBlock, disputetypes.VoteEnum_VOTE_INVALID, &old, nil)
+		// The switch was unfinished at open, so a later vote still reads zero.
+		// Reporter A no longer lists the selector at the dispute height.
+		again, err := s.Setup.Disputekeeper.SetVoterReporterStake(
+			s.Setup.Ctx, disputeID, selector, disputeBlock, disputetypes.VoteEnum_VOTE_INVALID, nil, nil)
 		s.NoError(err)
-		s.True(moved.Equal(counted))
-		tally, err := s.Setup.Disputekeeper.VoteCountsByGroup.Get(s.Setup.Ctx, disputeID)
-		s.NoError(err)
-		s.Equal(disputetypes.VoteCounts{Invalid: counted.Uint64()}, tally.Reporters)
+		s.True(again.IsZero())
+		s.requireNoVoter(selector, disputeID)
 		s.requireNoReserve(reporterA, disputeID)
 		s.requireNoReserve(reporterB, disputeID)
 	})
@@ -1555,21 +1546,15 @@ func (s *IntegrationTestSuite) TestDisputeVoteReadsSelectorSwitchHistory() {
 		s.NoError(err)
 		s.True(own.IsPositive())
 
-		// A demoted before reporting, so there is no report snapshot of the selector on A.
-		// Seed that open-height stake. The switch rows themselves come from SwitchReporter and CreateReporter.
-		selectorTokens := math.NewInt(7)
-		s.NoError(s.Setup.Reporterkeeper.ReportByBlock.Set(
-			s.Setup.Ctx,
-			collections.Join3(reporterA.Bytes(), disputeBlock, []byte("open-height")),
-			reportertypes.DelegationsAmounts{
-				TokenOrigins: []*reportertypes.TokenOriginInfo{{
-					DelegatorAddress: selector.Bytes(),
-					ValidatorAddress: sdk.ValAddress(reporterA).Bytes(),
-					Amount:           selectorTokens,
-				}},
-				Total: selectorTokens,
-			},
-		))
+		// Self-demotion at height 5 wrote a versioned snapshot for A. Dispute-height
+		// reads prefer that snapshot over ReportByBlock.
+		selectorTokens, err := s.Setup.Reporterkeeper.GetDelegatorTokensFromReporterAtBlock(
+			s.Setup.Ctx, selector.Bytes(), reporterA.Bytes(), disputeBlock)
+		s.NoError(err)
+		s.True(selectorTokens.IsPositive(), "selector was still on A at the dispute height")
+		snapA, err := s.Setup.Reporterkeeper.GetDelegationsAmount(s.Setup.Ctx, reporterA.Bytes(), disputeBlock)
+		s.NoError(err)
+		s.True(snapA.Total.Equal(selectorTokens))
 
 		maxCommit, err := s.Setup.Oraclekeeper.GetMaxOpenCommitmentForReporter(s.Setup.Ctx, reporterB.Bytes())
 		s.NoError(err)

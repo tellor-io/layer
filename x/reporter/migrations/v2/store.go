@@ -24,6 +24,7 @@ var ErrStakeCorrectionUnderflow = errors.New("stake correction underflow")
 
 // MigrateStore appends one correction snapshot at the upgrade height for every
 // reporter whose newest stored stake still holds a selector it should not.
+// Each corrected reporter is flagged so the next report recalculates live stake.
 // Older snapshot rows and report rows are left in place. It does not walk
 // live delegations and does not call snapshotReporterStakeNow.
 func MigrateStore(ctx context.Context, storeService store.KVStoreService, cdc codec.BinaryCodec) error {
@@ -52,6 +53,7 @@ type moduleStores struct {
 	periods       collections.Map[[]byte, types.PeriodRewardData]
 	queue         collections.Map[uint64, types.DistributionQueueItem]
 	queueCounter  collections.Item[types.DistributionQueueCounter]
+	stakeRecalc   collections.Map[[]byte, bool]
 }
 
 func newStores(storeService store.KVStoreService, cdc codec.BinaryCodec) moduleStores {
@@ -98,6 +100,10 @@ func newStores(storeService store.KVStoreService, cdc codec.BinaryCodec) moduleS
 		queueCounter: collections.NewItem(
 			sb, types.DistributionQueueCounterPrefix, "distribution_queue_counter",
 			codec.CollValue[types.DistributionQueueCounter](cdc),
+		),
+		stakeRecalc: collections.NewMap(
+			sb, types.StakeRecalcFlagPrefix, "stake_recalc_flag",
+			collections.BytesKey, collections.BoolValue,
 		),
 	}
 }
@@ -182,6 +188,13 @@ func applyCorrections(ctx context.Context, s moduleStores, upgradeHeight uint64,
 			return err
 		}
 		if err := updatePeriod(ctx, s, row.reporter, row.amounts); err != nil {
+			return err
+		}
+		// Dispute voting reads the correction snapshot. The next report must still
+		// walk live stake, even when the last validator-set update is older than
+		// this upgrade height. Flag a missing reporter row too: the snapshot was
+		// written, and a later report cannot happen without that row.
+		if err := s.stakeRecalc.Set(ctx, row.reporter, true); err != nil {
 			return err
 		}
 	}

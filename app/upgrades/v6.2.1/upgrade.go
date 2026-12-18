@@ -14,8 +14,9 @@ import (
 Upgrade to v6.2.1 includes (since v6.2.0):
   - Reporter: consensus version 2 appends one corrected stake snapshot at this
     block for each reporter whose newest stored stake still lists a selector it
-    should not. Older snapshot rows stay in place. A dispute opened before this
-    block keeps the snapshot it already reads.
+    should not, and flags each corrected reporter so the next report
+    recalculates live stake. Older snapshot rows stay in place. A dispute opened
+    before this block keeps the snapshot it already reads.
 
 No other custom state migration is required beyond RunMigrations.
 StoreUpgrades stays empty.

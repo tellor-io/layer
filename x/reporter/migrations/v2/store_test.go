@@ -2,6 +2,7 @@ package v2_test
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"testing"
 
@@ -24,6 +25,7 @@ import (
 	codectypes "github.com/cosmos/cosmos-sdk/codec/types"
 	sdk "github.com/cosmos/cosmos-sdk/types"
 	sdkmodule "github.com/cosmos/cosmos-sdk/types/module"
+	stakingtypes "github.com/cosmos/cosmos-sdk/x/staking/types"
 )
 
 const upgradeHeight int64 = 1000
@@ -376,6 +378,145 @@ func TestMigrateStore_NoLiveDelegationWalk(t *testing.T) {
 	})
 }
 
+func TestMigrateStore_FlagsCorrectedReporters(t *testing.T) {
+	k, _, _, _, _, ctx, storeService := keepertest.ReporterKeeper(t)
+	corrected := sample.AccAddressBytes()
+	unchanged := sample.AccAddressBytes()
+	removed := sample.AccAddressBytes()
+	stay := sample.AccAddressBytes()
+	copied := sample.AccAddressBytes()
+	home := sample.AccAddressBytes()
+	deleted := sample.AccAddressBytes()
+	val := sample.AccAddressBytes()
+
+	setReporter(t, k, ctx, corrected)
+	setReporter(t, k, ctx, unchanged)
+	setReporter(t, k, ctx, home)
+	selectReporter(t, k, ctx, corrected, corrected)
+	selectReporter(t, k, ctx, unchanged, unchanged)
+	selectReporter(t, k, ctx, stay, corrected)
+	selectReporter(t, k, ctx, copied, home)
+	selectReporter(t, k, ctx, home, home)
+
+	setSnap(t, k, ctx, corrected, 5, 1, amounts(70, origin(corrected, val, 10), origin(stay, val, 20), origin(copied, val, 40)))
+	setSnap(t, k, ctx, unchanged, 6, 1, amounts(8, origin(unchanged, val, 8)))
+	setSnap(t, k, ctx, removed, 7, 1, amounts(9, origin(deleted, val, 9)))
+	require.NoError(t, k.FlagStakeRecalc(ctx, unchanged))
+
+	ctx = migrateAt(t, ctx, storeService, upgradeHeight)
+
+	flagged, err := k.StakeRecalcFlag.Has(ctx, corrected.Bytes())
+	require.NoError(t, err)
+	require.True(t, flagged)
+	flagged, err = k.StakeRecalcFlag.Has(ctx, removed.Bytes())
+	require.NoError(t, err)
+	require.True(t, flagged)
+	_, err = k.Reporters.Get(ctx, removed.Bytes())
+	require.ErrorIs(t, err, collections.ErrNotFound)
+	flagged, err = k.StakeRecalcFlag.Has(ctx, unchanged.Bytes())
+	require.NoError(t, err)
+	require.True(t, flagged, "migration must not clear an existing flag")
+
+	block, _, got := newestSnap(t, k, ctx, corrected)
+	require.Equal(t, uint64(upgradeHeight), block)
+	requireOrigins(t, got, 30, origin(corrected, val, 10), origin(stay, val, 20))
+	require.Equal(t, 1, snapshotCount(t, k, ctx, unchanged))
+	block, _, got = newestSnap(t, k, ctx, removed)
+	require.Equal(t, uint64(upgradeHeight), block)
+	require.True(t, got.Total.IsZero())
+
+	before := countSnapshots(t, k, ctx)
+	ctx = migrateAt(t, ctx, storeService, upgradeHeight)
+	require.Equal(t, before, countSnapshots(t, k, ctx))
+	flagged, err = k.StakeRecalcFlag.Has(ctx, corrected.Bytes())
+	require.NoError(t, err)
+	require.True(t, flagged)
+	flagged, err = k.StakeRecalcFlag.Has(ctx, unchanged.Bytes())
+	require.NoError(t, err)
+	require.True(t, flagged)
+}
+
+func TestMigrateStore_UnchangedReporterIsNotFlagged(t *testing.T) {
+	k, _, _, _, _, ctx, storeService := keepertest.ReporterKeeper(t)
+	unchanged := sample.AccAddressBytes()
+	val := sample.AccAddressBytes()
+	setReporter(t, k, ctx, unchanged)
+	selectReporter(t, k, ctx, unchanged, unchanged)
+	setSnap(t, k, ctx, unchanged, 6, 1, amounts(8, origin(unchanged, val, 8)))
+
+	flagged, err := k.StakeRecalcFlag.Has(ctx, unchanged.Bytes())
+	require.NoError(t, err)
+	require.False(t, flagged)
+
+	ctx = migrateAt(t, ctx, storeService, upgradeHeight)
+
+	flagged, err = k.StakeRecalcFlag.Has(ctx, unchanged.Bytes())
+	require.NoError(t, err)
+	require.False(t, flagged)
+	require.Equal(t, 1, snapshotCount(t, k, ctx, unchanged))
+}
+
+func TestMigrateStore_NextReportWalksLiveStakeAfterCorrection(t *testing.T) {
+	k, sk, _, _, _, ctx, storeService := keepertest.ReporterKeeper(t)
+	reporter := sample.AccAddressBytes()
+	stay := sample.AccAddressBytes()
+	copied := sample.AccAddressBytes()
+	home := sample.AccAddressBytes()
+	val := sample.AccAddressBytes()
+
+	setReporter(t, k, ctx, reporter)
+	setReporter(t, k, ctx, home)
+	selectReporter(t, k, ctx, reporter, reporter)
+	selectReporter(t, k, ctx, stay, reporter)
+	selectReporter(t, k, ctx, copied, home)
+	selectReporter(t, k, ctx, home, home)
+
+	storedRemaining := int64(30)
+	copiedAmt := int64(40)
+	setSnap(t, k, ctx, reporter, 5, 1, amounts(storedRemaining+copiedAmt,
+		origin(reporter, val, 10),
+		origin(stay, val, 20),
+		origin(copied, val, copiedAmt),
+	))
+	require.NoError(t, k.LastValSetUpdateHeight.Set(ctx, 7))
+
+	ctx = migrateAt(t, ctx, storeService, 50)
+
+	flagged, err := k.StakeRecalcFlag.Has(ctx, reporter.Bytes())
+	require.NoError(t, err)
+	require.True(t, flagged)
+	block, _, corrected := newestSnap(t, k, ctx, reporter)
+	require.Equal(t, uint64(50), block)
+	requireOrigins(t, corrected, storedRemaining, origin(reporter, val, 10), origin(stay, val, 20))
+	atUpgrade, err := k.GetReporterTokensAtBlock(ctx, reporter.Bytes(), 50)
+	require.NoError(t, err)
+	require.True(t, atUpgrade.Equal(math.NewInt(storedRemaining)))
+	beforeUpgrade, err := k.GetReporterTokensAtBlock(ctx, reporter.Bytes(), 5)
+	require.NoError(t, err)
+	require.True(t, beforeUpgrade.Equal(math.NewInt(storedRemaining+copiedAmt)))
+
+	liveReporter := math.NewInt(11)
+	liveStay := math.NewInt(25)
+	liveTotal := liveReporter.Add(liveStay)
+	walks := mockBondedStake(sk, func(addr sdk.AccAddress) math.Int {
+		switch {
+		case bytes.Equal(addr, reporter.Bytes()):
+			return liveReporter
+		case bytes.Equal(addr, stay.Bytes()):
+			return liveStay
+		default:
+			return math.ZeroInt()
+		}
+	})
+
+	ctx = ctx.WithBlockHeight(51)
+	got, err := k.ReporterStake(ctx, reporter, nil)
+	require.NoError(t, err)
+	require.Truef(t, got.Equal(liveTotal), "next report walked live stake %s, correction snapshot was %d", got, storedRemaining)
+	require.False(t, got.Equal(math.NewInt(storedRemaining)))
+	require.Greater(t, *walks, 0)
+}
+
 func TestMigrateStore_UnderflowFails(t *testing.T) {
 	t.Run("total below removed origin", func(t *testing.T) {
 		k, _, _, _, _, ctx, storeService := keepertest.ReporterKeeper(t)
@@ -604,4 +745,36 @@ func assertNoStakeWalk(t *testing.T, sk *mocks.StakingKeeper) {
 	sk.AssertNotCalled(t, "IterateDelegatorDelegations", mock.Anything, mock.Anything, mock.Anything)
 	sk.AssertNotCalled(t, "GetDelegation", mock.Anything, mock.Anything, mock.Anything)
 	sk.AssertNotCalled(t, "GetValidator", mock.Anything, mock.Anything)
+}
+
+// mockBondedStake serves one bonded delegation per selector. The returned counter
+// increments on every delegation walk.
+func mockBondedStake(sk *mocks.StakingKeeper, amountOf func(sdk.AccAddress) math.Int) *int {
+	validatorSet := new(mocks.ValidatorSet)
+	sk.On("GetValidatorSet").Return(validatorSet).Maybe()
+	validatorSet.On("MaxValidators", mock.Anything).Return(uint32(100), nil).Maybe()
+	walks := 0
+	sk.On("GetValidator", mock.Anything, mock.Anything).Return(func(_ context.Context, val sdk.ValAddress) stakingtypes.Validator {
+		amt := amountOf(sdk.AccAddress(val))
+		return stakingtypes.Validator{
+			OperatorAddress: val.String(),
+			Status:          stakingtypes.Bonded,
+			Tokens:          amt,
+			DelegatorShares: amt.ToLegacyDec(),
+		}
+	}, nil).Maybe()
+	sk.On("IterateDelegatorDelegations", mock.Anything, mock.Anything, mock.AnythingOfType("func(types.Delegation) bool")).
+		Return(nil).
+		Run(func(args mock.Arguments) {
+			walks++
+			del := args.Get(1).(sdk.AccAddress)
+			fn := args.Get(2).(func(stakingtypes.Delegation) bool)
+			amt := amountOf(del)
+			fn(stakingtypes.Delegation{
+				DelegatorAddress: del.String(),
+				ValidatorAddress: sdk.ValAddress(del).String(),
+				Shares:           amt.ToLegacyDec(),
+			})
+		}).Maybe()
+	return &walks
 }

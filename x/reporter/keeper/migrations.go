@@ -38,7 +38,8 @@ func (m Migrator) MigrateFork(ctx sdk.Context) error {
 }
 
 // Migrate1to2 appends one stake-correction snapshot per reporter that still
-// holds a copied selector. Disputes opened before this block keep the snapshot
+// holds a copied selector and flags each corrected reporter so the next report
+// recalculates live stake. Disputes opened before this block keep the snapshot
 // they already read.
 func (m Migrator) Migrate1to2(ctx sdk.Context) error {
 	return v2.MigrateStore(ctx, m.keeper.storeService, m.keeper.cdc)

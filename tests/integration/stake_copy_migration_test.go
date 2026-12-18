@@ -104,6 +104,13 @@ func (s *IntegrationTestSuite) TestStakeCopyCorrectionUpgrade() {
 	s.NoError(err)
 	s.Equal(math.NewInt(1), livePower)
 
+	silentFlagged, err := rk.StakeRecalcFlag.Has(ctx, silent.Bytes())
+	s.NoError(err)
+	s.True(silentFlagged, "corrected silent reporter must be flagged so the next report walks live stake")
+	liveFlagged, err := rk.StakeRecalcFlag.Has(ctx, live.Bytes())
+	s.NoError(err)
+	s.False(liveFlagged, "uncorrected live reporter must not be flagged by the upgrade")
+
 	beforeSecond := s.snapshotCount(ctx)
 	_, err = handler(ctx, upgradetypes.Plan{Name: v621.UpgradeName}, updated)
 	s.NoError(err)
