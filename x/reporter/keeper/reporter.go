@@ -121,6 +121,49 @@ func (k Keeper) ReporterStakeWithSnapshot(ctx context.Context, repAddr sdk.AccAd
 	return totalTokens, ref, nil
 }
 
+// stakeWalk selects which guards getReporterStake applies.
+// Report and view keep their current checks. Switch counts a jailed or
+// self-demoting reporter and does not finalize pending switches.
+type stakeWalk uint8
+
+const (
+	stakeWalkReport stakeWalk = iota
+	stakeWalkView
+	stakeWalkSwitch
+)
+
+// snapshotReporterStakeNow appends one stake snapshot at the current height.
+// It always writes the row, including a zero total, and clears StakeRecalcFlag
+// only after that write succeeds.
+func (k Keeper) snapshotReporterStakeNow(ctx context.Context, repAddr sdk.AccAddress) error {
+	total, origins, shares, hash, err := k.getReporterStake(ctx, repAddr, stakeWalkSwitch)
+	if err != nil {
+		return err
+	}
+	if total.IsNil() {
+		total = math.ZeroInt()
+	}
+	if _, err := k.handlePeriodTracking(ctx, repAddr, shares, total, hash); err != nil {
+		return err
+	}
+
+	height := uint64(sdk.UnwrapSDKContext(ctx).BlockHeight())
+	next, err := k.StakeSnapshotVersion.Next(ctx)
+	if err != nil {
+		return err
+	}
+	// Version zero is kept to mean "made before versions existed".
+	ref := types.StakeSnapshotRef{Block: height, Version: next + 1}
+	snapshot := types.DelegationsAmounts{TokenOrigins: origins, Total: total}
+	if err := k.StakeSnapshots.Set(ctx, collections.Join3(repAddr.Bytes(), ref.Block, ref.Version), snapshot); err != nil {
+		return err
+	}
+	if err := k.cleanupOldStakeSnapshots(ctx, repAddr.Bytes()); err != nil {
+		return err
+	}
+	return k.StakeRecalcFlag.Remove(ctx, repAddr.Bytes())
+}
+
 // sameTokenOrigins reports whether two lists hold the same delegator, validator and amount entries, in any order.
 func sameTokenOrigins(a, b []*types.TokenOriginInfo) bool {
 	if len(a) != len(b) {
@@ -386,16 +429,16 @@ func (k Keeper) GetSelectorForStake(ctx context.Context, selectorAddr sdk.AccAdd
 // pending switches, may lazy-unjail expired selector rows, and update RecalcAtTime when
 // locks are still active.
 func (k Keeper) GetReporterStake(ctx context.Context, repAddr sdk.AccAddress) (math.Int, []*types.TokenOriginInfo, []*types.SelectorShare, []byte, error) {
-	return k.getReporterStake(ctx, repAddr, true)
+	return k.getReporterStake(ctx, repAddr, stakeWalkReport)
 }
 
 // GetReporterStakeView is the read-only stake snapshot used by gRPC queries.
 func (k Keeper) GetReporterStakeView(ctx context.Context, repAddr sdk.AccAddress) (math.Int, []*types.TokenOriginInfo, []*types.SelectorShare, []byte, error) {
-	return k.getReporterStake(ctx, repAddr, false)
+	return k.getReporterStake(ctx, repAddr, stakeWalkView)
 }
 
-func (k Keeper) getReporterStake(ctx context.Context, repAddr sdk.AccAddress, mutate bool) (math.Int, []*types.TokenOriginInfo, []*types.SelectorShare, []byte, error) {
-	if mutate {
+func (k Keeper) getReporterStake(ctx context.Context, repAddr sdk.AccAddress, mode stakeWalk) (math.Int, []*types.TokenOriginInfo, []*types.SelectorShare, []byte, error) {
+	if mode == stakeWalkReport {
 		// Fail closed before applyReadyPendingSwitchesForReporter: self-demotion is
 		// ready immediately (unlock = maxCommit), so applying first would remove the
 		// reporter row and the subsequent Get would roll the whole tx back with a
@@ -412,7 +455,8 @@ func (k Keeper) getReporterStake(ctx context.Context, repAddr sdk.AccAddress, mu
 	if err != nil {
 		return math.Int{}, nil, nil, nil, err
 	}
-	if reporter.Jailed {
+	// A switch snapshot still counts a jailed reporter. Report and view do not.
+	if reporter.Jailed && mode != stakeWalkSwitch {
 		return math.Int{}, nil, nil, nil, errorsmod.Wrapf(types.ErrReporterJailed, "reporter %s is in jail", repAddr.String())
 	}
 
@@ -438,10 +482,10 @@ func (k Keeper) getReporterStake(ctx context.Context, repAddr sdk.AccAddress, mu
 			return math.Int{}, nil, nil, nil, err
 		}
 		var selector types.Selection
-		if mutate {
-			selector, err = k.GetSelectorForStake(ctx, sdk.AccAddress(selectorAddr))
-		} else {
+		if mode == stakeWalkView {
 			selector, err = k.GetSelector(ctx, sdk.AccAddress(selectorAddr))
+		} else {
+			selector, err = k.GetSelectorForStake(ctx, sdk.AccAddress(selectorAddr))
 		}
 		if err != nil {
 			return math.Int{}, nil, nil, nil, err
@@ -539,7 +583,7 @@ func (k Keeper) getReporterStake(ctx context.Context, repAddr sdk.AccAddress, mu
 		}
 	}
 	// Update RecalcAtTime on write paths only (queries must not mutate store).
-	if mutate {
+	if mode != stakeWalkView {
 		if earliestFutureLock == 0 {
 			err = k.RecalcAtTime.Remove(ctx, repAddr.Bytes())
 		} else {

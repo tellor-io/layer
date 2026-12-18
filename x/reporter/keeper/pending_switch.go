@@ -204,15 +204,21 @@ func (k Keeper) finalizePendingSwitch(ctx context.Context, from, selector []byte
 		}
 	}
 
-	if err := k.FlagStakeRecalc(ctx, sdk.AccAddress(from)); err != nil {
-		return err
-	}
+	// Scheduling already wrote the outgoing snapshot. A delegation or lock during
+	// the pending window sets StakeRecalcFlag, and this call leaves that flag as
+	// it found it. The destination flag makes the report that just finalized the
+	// switch include the arriving selector: needsStakeRecalc runs after this.
+	// Self-demotion has already snapshotted the reporters whose joins were
+	// cancelled and deleted this reporter.
 	return k.FlagStakeRecalc(ctx, sdk.AccAddress(to))
 }
 
 // cancelIncomingPendingSwitchesOnSelfDemotion drops every pending switch targeting
 // demoting. Selection.Reporter is left on the outgoing reporter; SwitchOutLockedUntilBlock
-// is cleared so selectors can re-schedule immediately. Emits one event per cancel for alerts.
+// is cleared so selectors can re-schedule immediately. After every pending row is
+// gone, each distinct outgoing reporter the selector still points at is snapshotted
+// once. A deleted selector, a selection that no longer names that reporter, and a
+// missing reporter row do not snapshot. Emits one event per cancel for alerts.
 func (k Keeper) cancelIncomingPendingSwitchesOnSelfDemotion(ctx context.Context, demoting []byte) error {
 	rng := collections.NewPrefixedPairRange[[]byte, []byte](demoting)
 	iter, err := k.IncomingPendingSwitchIdx.Iterate(ctx, rng)
@@ -252,6 +258,8 @@ func (k Keeper) cancelIncomingPendingSwitchesOnSelfDemotion(ctx context.Context,
 	}
 
 	sdkCtx := sdk.UnwrapSDKContext(ctx)
+	var restore [][]byte
+	seen := make(map[string]struct{})
 	for _, c := range cancels {
 		if err := k.cancelOpenSelectorSwitch(ctx, c.selector, c.from); err != nil {
 			return err
@@ -272,8 +280,13 @@ func (k Keeper) cancelIncomingPendingSwitchesOnSelfDemotion(ctx context.Context,
 				return err
 			}
 		}
-		if err := k.FlagStakeRecalc(ctx, sdk.AccAddress(c.from)); err != nil {
-			return err
+		// Snapshot only when this selector is still on the reporter being restored.
+		// Other departures from that reporter stay pending and the walk skips them.
+		if bytes.Equal(sel.Reporter, c.from) {
+			if _, ok := seen[string(c.from)]; !ok {
+				seen[string(c.from)] = struct{}{}
+				restore = append(restore, append([]byte(nil), c.from...))
+			}
 		}
 		sdkCtx.EventManager().EmitEvent(sdk.NewEvent(
 			"pending_switch_canceled_self_demotion",
@@ -283,13 +296,18 @@ func (k Keeper) cancelIncomingPendingSwitchesOnSelfDemotion(ctx context.Context,
 			sdk.NewAttribute("unlock_block", strconv.FormatUint(c.unlockBlock, 10)),
 		))
 	}
+	for _, from := range restore {
+		if err := k.snapshotReporterIfPresent(ctx, from); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
 // dropPendingSwitchLeaveSelection removes a scheduled switch whose target is gone
-// or mid self-demotion. Selection stays on from; SwitchOutLockedUntilBlock is
-// cleared and from is flagged for stake recalc so the selector's power counts
-// toward the outgoing reporter again.
+// or mid self-demotion. Selection stays on from and SwitchOutLockedUntilBlock is
+// cleared. from is then snapshotted so current eligible stake counts again. A
+// missing reporter row skips that snapshot and the drop still succeeds.
 func (k Keeper) dropPendingSwitchLeaveSelection(ctx context.Context, from, selector, to []byte, sel types.Selection) error {
 	if err := k.cancelOpenSelectorSwitch(ctx, selector, from); err != nil {
 		return err
@@ -303,7 +321,20 @@ func (k Keeper) dropPendingSwitchLeaveSelection(ctx context.Context, from, selec
 			return err
 		}
 	}
-	return k.FlagStakeRecalc(ctx, sdk.AccAddress(from))
+	return k.snapshotReporterIfPresent(ctx, from)
+}
+
+// snapshotReporterIfPresent appends current stake when the reporter row exists.
+// A missing row leaves the stored snapshot and StakeRecalcFlag unchanged.
+func (k Keeper) snapshotReporterIfPresent(ctx context.Context, rep []byte) error {
+	has, err := k.Reporters.Has(ctx, rep)
+	if err != nil {
+		return err
+	}
+	if !has {
+		return nil
+	}
+	return k.snapshotReporterStakeNow(ctx, sdk.AccAddress(rep))
 }
 
 // removeOutgoingPendingSwitch deletes a scheduled switch (from, selector) → oldTo
@@ -393,18 +424,21 @@ func (k Keeper) recomputeReporterPendingSwitchHead(ctx context.Context, rep []by
 	return k.ReporterPendingSwitchHeads.Set(ctx, rep, head)
 }
 
+// scheduleReporterSwitch stores a pending departure. The bool is true only when
+// this call created that departure. A same-target resend and a destination
+// retarget return false and do not open a new history row.
 func (k Keeper) scheduleReporterSwitch(
 	ctx context.Context,
 	selectorAddr sdk.AccAddress,
 	selection *types.Selection,
 	prevReporter, newReporter sdk.AccAddress,
-) error {
+) (bool, error) {
 	if k.oracleKeeper == nil {
-		return errors.New("oracle keeper not configured")
+		return false, errors.New("oracle keeper not configured")
 	}
 	params, err := k.Params.Get(ctx)
 	if err != nil {
-		return err
+		return false, err
 	}
 	maxP := params.MaxPendingSwitchesPerReporter
 	if maxP == 0 {
@@ -415,27 +449,27 @@ func (k Keeper) scheduleReporterSwitch(
 	existing, err := k.OutgoingPendingSwitches.Get(ctx, outK)
 	wasReplace := err == nil
 	if err != nil && !errors.Is(err, collections.ErrNotFound) {
-		return err
+		return false, err
 	}
 	if wasReplace {
 		if bytes.Equal(existing.ToReporter, newReporter.Bytes()) {
-			return nil
+			return false, nil
 		}
 		if err := k.removeOutgoingPendingSwitch(ctx, prevReporter.Bytes(), selectorAddr.Bytes(), existing.ToReporter); err != nil {
-			return err
+			return false, err
 		}
 	}
 
 	if !wasReplace {
 		prevHead, _ := k.reporterPendingSwitchHeadOrZero(ctx, prevReporter.Bytes())
 		if uint64(prevHead.OutgoingCount) >= maxP {
-			return errors.New("outgoing reporter has reached max pending reporter switches")
+			return false, errors.New("outgoing reporter has reached max pending reporter switches")
 		}
 	}
 
 	newHead, _ := k.reporterPendingSwitchHeadOrZero(ctx, newReporter.Bytes())
 	if uint64(newHead.IncomingCount) >= maxP {
-		return errors.New("target reporter has reached max pending incoming reporter switches")
+		return false, errors.New("target reporter has reached max pending incoming reporter switches")
 	}
 
 	var unlockBlock uint64
@@ -444,7 +478,7 @@ func (k Keeper) scheduleReporterSwitch(
 	} else {
 		unlockBlock, err = k.oracleKeeper.GetMaxOpenCommitmentForReporter(ctx, prevReporter.Bytes())
 		if err != nil {
-			return err
+			return false, err
 		}
 	}
 
@@ -453,34 +487,53 @@ func (k Keeper) scheduleReporterSwitch(
 		UnlockBlock: unlockBlock,
 	}
 	if err := k.OutgoingPendingSwitches.Set(ctx, outK, entry); err != nil {
-		return err
+		return false, err
 	}
 	inK := collections.Join(newReporter.Bytes(), selectorAddr.Bytes())
 	if err := k.IncomingPendingSwitchIdx.Set(ctx, inK, prevReporter.Bytes()); err != nil {
-		return err
+		return false, err
 	}
 
 	if err := k.mergeReporterPendingSwitchHeadOutgoingAdd(ctx, prevReporter.Bytes(), unlockBlock); err != nil {
-		return err
+		return false, err
 	}
 	if err := k.mergeReporterPendingSwitchHeadIncomingAdd(ctx, newReporter.Bytes(), unlockBlock); err != nil {
-		return err
+		return false, err
 	}
 
 	selection.SwitchOutLockedUntilBlock = unlockBlock
 	if err := k.Selectors.Set(ctx, selectorAddr.Bytes(), *selection); err != nil {
-		return err
+		return false, err
 	}
 	// A replaced target is the same departure: keep the open history row.
 	if !wasReplace {
 		if err := k.recordSelectorSwitchBegan(ctx, selectorAddr.Bytes(), prevReporter.Bytes()); err != nil {
-			return err
+			return false, err
 		}
 	}
 	if wasReplace {
-		return k.FlagStakeRecalc(ctx, sdk.AccAddress(existing.ToReporter))
+		// The selector stays excluded from the outgoing reporter. Flag the
+		// reporter that is no longer the destination; the message flags the new one.
+		return false, k.FlagStakeRecalc(ctx, sdk.AccAddress(existing.ToReporter))
 	}
-	return nil
+	return true, nil
+}
+
+// snapshotCreatedDeparture appends the outgoing reporter's stake when this call
+// created the pending departure. A missing Reporters row skips the write and
+// leaves that address's StakeRecalcFlag unchanged.
+func (k Keeper) snapshotCreatedDeparture(ctx context.Context, created bool, prevReporter sdk.AccAddress) error {
+	if !created {
+		return nil
+	}
+	has, err := k.Reporters.Has(ctx, prevReporter.Bytes())
+	if err != nil {
+		return err
+	}
+	if !has {
+		return nil
+	}
+	return k.snapshotReporterStakeNow(ctx, prevReporter)
 }
 
 func (k Keeper) reporterPendingSwitchHeadOrZero(ctx context.Context, rep []byte) (types.ReporterPendingSwitchHead, error) {

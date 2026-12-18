@@ -102,7 +102,12 @@ func (k msgServer) CreateReporter(goCtx context.Context, msg *types.MsgCreateRep
 			}
 		}
 
-		if err := k.Keeper.scheduleReporterSwitch(goCtx, addr, &selection, prevReporter, addr); err != nil {
+		created, err := k.Keeper.scheduleReporterSwitch(goCtx, addr, &selection, prevReporter, addr)
+		if err != nil {
+			return nil, err
+		}
+		// The pending row is stored. Snapshot only a departure this call created.
+		if err := k.Keeper.snapshotCreatedDeparture(goCtx, created, prevReporter); err != nil {
 			return nil, err
 		}
 
@@ -125,9 +130,7 @@ func (k msgServer) CreateReporter(goCtx context.Context, msg *types.MsgCreateRep
 				sdk.NewAttribute("pending_switch_lock_until_block", strconv.FormatUint(maxExp, 10)),
 			),
 		})
-		if err := k.Keeper.FlagStakeRecalc(goCtx, prevReporter); err != nil {
-			return nil, err
-		}
+		// The outgoing snapshot already cleared prevReporter. Flag only the new reporter.
 		if err := k.Keeper.FlagStakeRecalc(goCtx, addr); err != nil {
 			return nil, err
 		}
@@ -260,7 +263,9 @@ func validateSelectReporter(msg *types.MsgSelectReporter) (selector, reporter sd
 // under the outgoing reporter, Selection.reporter stays on the outgoing address until
 // unlock height, and ReporterStake (e.g. via MsgSubmitValue) applies the handoff.
 // The selector's stake stops counting toward the outgoing reporter immediately; it
-// does not count toward the incoming reporter until finalization. Caps, min stake, and
+// does not count toward the incoming reporter until finalization. The first schedule
+// appends a stake snapshot that excludes the selector. A same-target resend and a
+// destination retarget do not. Caps, min stake, and
 // oracle snapshot unlock (switch_out_locked_until_block) apply when not already
 // in-flight for this selector.
 func (k msgServer) SwitchReporter(goCtx context.Context, msg *types.MsgSwitchReporter) (*types.MsgSwitchReporterResponse, error) {
@@ -370,16 +375,17 @@ func (k msgServer) SwitchReporter(goCtx context.Context, msg *types.MsgSwitchRep
 		}
 	}
 
-	// Original reporter must recompute stake immediately so the selector's power
-	// is excluded from future reports while the switch is pending.
-	if err := k.Keeper.FlagStakeRecalc(goCtx, prevReporter); err != nil {
-		return nil, err
-	}
-
 	if err := k.Keeper.lazyClearSelectorLocksIfExpired(goCtx, selectorAddr, &selector); err != nil {
 		return nil, err
 	}
-	if err := k.Keeper.scheduleReporterSwitch(goCtx, selectorAddr, &selector, prevReporter, reporterAddr); err != nil {
+	// A new departure appends the exclusion snapshot and clears the outgoing
+	// recalc flag inside that write. Do not set the outgoing flag again.
+	// Same-target and retarget return created=false and skip the snapshot.
+	created, err := k.Keeper.scheduleReporterSwitch(goCtx, selectorAddr, &selector, prevReporter, reporterAddr)
+	if err != nil {
+		return nil, err
+	}
+	if err := k.Keeper.snapshotCreatedDeparture(goCtx, created, prevReporter); err != nil {
 		return nil, err
 	}
 

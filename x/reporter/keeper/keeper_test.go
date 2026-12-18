@@ -100,11 +100,12 @@ func TestGetReporterTokensAtBlock(t *testing.T) {
 	require.Equal(t, math.OneInt(), tokens)
 }
 
-// TestGetReporterTokensAtBlockAfterCompletedSelectorSwitch covers a selector
-// whose switch finished before the dispute block. The old reporter's snapshot
-// still lists them until that reporter reports again. Those origins stay in the
-// old total until the new reporter's snapshot lists them, then they come out.
-func TestGetReporterTokensAtBlockAfterCompletedSelectorSwitch(t *testing.T) {
+// TestGetReporterTokensAtBlockHistoricalFallback is the deduction left in place
+// for a snapshot that still lists a selector. The origin stays until the
+// reporter they were on at that height has a positive amount for them. A
+// missing selector row leaves the origin. Scheduling a switch does not use
+// this path: it writes a snapshot that already excludes the selector.
+func TestGetReporterTokensAtBlockHistoricalFallback(t *testing.T) {
 	k, _, _, _, _, ctx, _ := setupKeeper(t)
 	oldReporter := sample.AccAddressBytes()
 	newReporter := sample.AccAddressBytes()
@@ -174,6 +175,196 @@ func TestGetReporterTokensAtBlockAfterCompletedSelectorSwitch(t *testing.T) {
 	got, err = k.GetReporterTokensAtBlock(ctx, oldReporter.Bytes(), block)
 	require.NoError(t, err)
 	require.Equal(t, stillTotal, got)
+
+	// ReporterAtHeight has no row for this delegator, so the origin stays.
+	missing := sample.AccAddressBytes()
+	missingAmt := math.NewInt(9)
+	require.NoError(t, k.ReportByBlock.Set(ctx, collections.Join3(oldReporter.Bytes(), uint64(17), []byte("missing")), types.DelegationsAmounts{
+		Total: missingAmt,
+		TokenOrigins: []*types.TokenOriginInfo{
+			{DelegatorAddress: missing, ValidatorAddress: val1, Amount: missingAmt},
+		},
+	}))
+	got, err = k.GetReporterTokensAtBlock(ctx, oldReporter.Bytes(), block)
+	require.NoError(t, err)
+	require.Equal(t, missingAmt, got)
+}
+
+// TestGetReporterTokensAtBlockAfterCompletedSelectorSwitch reads the snapshot
+// written when the switch was scheduled. A height before that block still has
+// the selector. At and after scheduling, the outgoing reporter excludes them.
+// The incoming reporter has none of that stake until it snapshots after the
+// handoff finalizes.
+func TestGetReporterTokensAtBlockAfterCompletedSelectorSwitch(t *testing.T) {
+	k, sk, _, _, _, ms, ctx := setupMsgServer(t)
+	ctx = ctx.WithBlockTime(time.Now()).WithBlockHeight(10)
+	from, to := sample.AccAddressBytes(), sample.AccAddressBytes()
+	stay, departing := sample.AccAddressBytes(), sample.AccAddressBytes()
+	stayAmt := math.NewInt(250)
+	departAmt := math.NewInt(1_000_000)
+	setReporter(t, k, ctx, from)
+	setReporter(t, k, ctx, to)
+	require.NoError(t, k.Selectors.Set(ctx, stay.Bytes(), types.NewSelection(from, 1)))
+	require.NoError(t, k.Selectors.Set(ctx, departing.Bytes(), types.NewSelection(from, 1)))
+	require.NoError(t, k.LastValSetUpdateHeight.Set(ctx, 1))
+	mockBondedStake(sk, func(addr sdk.AccAddress) math.Int {
+		if addr.Equals(stay) {
+			return stayAmt
+		}
+		return departAmt
+	})
+
+	before, _, err := k.ReporterStakeWithSnapshot(ctx, from)
+	require.NoError(t, err)
+	require.True(t, before.Equal(stayAmt.Add(departAmt)))
+
+	ctx = ctx.WithBlockHeight(20)
+	_, err = ms.SwitchReporter(ctx, &types.MsgSwitchReporter{
+		SelectorAddress: departing.String(),
+		ReporterAddress: to.String(),
+	})
+	require.NoError(t, err)
+	holdSwitchPending(t, k, ctx, from, departing, 1_000)
+
+	atOld, err := k.GetReporterTokensAtBlock(ctx, from.Bytes(), 10)
+	require.NoError(t, err)
+	require.True(t, atOld.Equal(stayAmt.Add(departAmt)), "a height before scheduling reads the old snapshot")
+
+	atSchedule, err := k.GetReporterTokensAtBlock(ctx, from.Bytes(), 20)
+	require.NoError(t, err)
+	require.True(t, atSchedule.Equal(stayAmt))
+	afterSchedule, err := k.GetReporterTokensAtBlock(ctx, from.Bytes(), 25)
+	require.NoError(t, err)
+	require.True(t, afterSchedule.Equal(stayAmt), "at and after scheduling the outgoing reporter excludes the selector")
+
+	incomingPending, err := k.GetReporterTokensAtBlock(ctx, to.Bytes(), 25)
+	require.NoError(t, err)
+	require.True(t, incomingPending.IsZero(), "the incoming reporter has no selector power while the handoff is pending")
+
+	ctx = ctx.WithBlockHeight(1_001)
+	arrived, _, err := k.ReporterStakeWithSnapshot(ctx, to)
+	require.NoError(t, err)
+	require.True(t, arrived.Equal(departAmt))
+	incoming, err := k.GetReporterTokensAtBlock(ctx, to.Bytes(), 1_001)
+	require.NoError(t, err)
+	require.True(t, incoming.Equal(departAmt), "a snapshot after finalization gives the incoming reporter the selector")
+	stillOut, err := k.GetReporterTokensAtBlock(ctx, from.Bytes(), 1_001)
+	require.NoError(t, err)
+	require.True(t, stillOut.Equal(stayAmt))
+	beforeArrival, err := k.GetReporterTokensAtBlock(ctx, to.Bytes(), 1_000)
+	require.NoError(t, err)
+	require.True(t, beforeArrival.IsZero())
+}
+
+// TestSameBlockStakeSnapshotReadOrder looks up stake by block and version.
+// A snapshot written later in block H is the newest row for height H.
+// A report keeps the StakeSnapshotRef it stored. A later height read sees the new row.
+func TestSameBlockStakeSnapshotReadOrder(t *testing.T) {
+	stayAmt := math.NewInt(250)
+	departAmt := math.NewInt(1_000_000)
+
+	newEnv := func(t *testing.T, height int64) (keeper.Keeper, types.MsgServer, sdk.Context, sdk.AccAddress, sdk.AccAddress, sdk.AccAddress) {
+		t.Helper()
+		k, sk, _, _, _, ms, ctx := setupMsgServer(t)
+		ctx = ctx.WithBlockTime(time.Now()).WithBlockHeight(height)
+		from, to := sample.AccAddressBytes(), sample.AccAddressBytes()
+		stay, departing := sample.AccAddressBytes(), sample.AccAddressBytes()
+		setReporter(t, k, ctx, from)
+		setReporter(t, k, ctx, to)
+		require.NoError(t, k.Selectors.Set(ctx, stay.Bytes(), types.NewSelection(from, 1)))
+		require.NoError(t, k.Selectors.Set(ctx, departing.Bytes(), types.NewSelection(from, 1)))
+		require.NoError(t, k.LastValSetUpdateHeight.Set(ctx, 1))
+		mockBondedStake(sk, func(addr sdk.AccAddress) math.Int {
+			if addr.Equals(stay) {
+				return stayAmt
+			}
+			return departAmt
+		})
+		return k, ms, ctx, from, to, departing
+	}
+
+	t.Run("report then switch", func(t *testing.T) {
+		k, ms, ctx, from, to, departing := newEnv(t, 30)
+		included, ref, err := k.ReporterStakeWithSnapshot(ctx, from)
+		require.NoError(t, err)
+		require.True(t, included.Equal(stayAmt.Add(departAmt)))
+
+		_, err = ms.SwitchReporter(ctx, &types.MsgSwitchReporter{
+			SelectorAddress: departing.String(),
+			ReporterAddress: to.String(),
+		})
+		require.NoError(t, err)
+
+		stored, err := k.GetReportStakeSnapshot(ctx, from.Bytes(), 30, ref)
+		require.NoError(t, err)
+		require.True(t, stored.Total.Equal(stayAmt.Add(departAmt)))
+		require.Len(t, originsFor(stored, departing), 1)
+		voted, err := k.GetReporterTokensAtBlock(ctx, from.Bytes(), 30)
+		require.NoError(t, err)
+		require.True(t, voted.Equal(stayAmt), "later voting at this height sees the switch snapshot")
+	})
+
+	t.Run("dispute then switch", func(t *testing.T) {
+		k, ms, ctx, from, to, departing := newEnv(t, 10)
+		_, _, err := k.ReporterStakeWithSnapshot(ctx, from)
+		require.NoError(t, err)
+		ctx = ctx.WithBlockHeight(40)
+		opened, err := k.GetReporterTokensAtBlock(ctx, from.Bytes(), 40)
+		require.NoError(t, err)
+		require.True(t, opened.Equal(stayAmt.Add(departAmt)))
+
+		_, err = ms.SwitchReporter(ctx, &types.MsgSwitchReporter{
+			SelectorAddress: departing.String(),
+			ReporterAddress: to.String(),
+		})
+		require.NoError(t, err)
+		voted, err := k.GetReporterTokensAtBlock(ctx, from.Bytes(), 40)
+		require.NoError(t, err)
+		require.True(t, voted.Equal(stayAmt), "a later vote at the dispute height sees the switch snapshot")
+		earlier, err := k.GetReporterTokensAtBlock(ctx, from.Bytes(), 10)
+		require.NoError(t, err)
+		require.True(t, earlier.Equal(stayAmt.Add(departAmt)))
+	})
+
+	t.Run("switch then dispute", func(t *testing.T) {
+		k, ms, ctx, from, to, departing := newEnv(t, 10)
+		_, _, err := k.ReporterStakeWithSnapshot(ctx, from)
+		require.NoError(t, err)
+		ctx = ctx.WithBlockHeight(50)
+		_, err = ms.SwitchReporter(ctx, &types.MsgSwitchReporter{
+			SelectorAddress: departing.String(),
+			ReporterAddress: to.String(),
+		})
+		require.NoError(t, err)
+		voted, err := k.GetReporterTokensAtBlock(ctx, from.Bytes(), 50)
+		require.NoError(t, err)
+		require.True(t, voted.Equal(stayAmt))
+		incoming, err := k.GetReporterTokensAtBlock(ctx, to.Bytes(), 50)
+		require.NoError(t, err)
+		require.True(t, incoming.IsZero(), "the dispute sees the new snapshot and the destination has no selector power")
+	})
+
+	t.Run("switch then report", func(t *testing.T) {
+		k, ms, ctx, from, to, departing := newEnv(t, 60)
+		_, err := ms.SwitchReporter(ctx, &types.MsgSwitchReporter{
+			SelectorAddress: departing.String(),
+			ReporterAddress: to.String(),
+		})
+		require.NoError(t, err)
+		holdSwitchPending(t, k, ctx, from, departing, 1_000)
+		versions := stakeSnapshotVersions(t, k, ctx, from.Bytes(), 60)
+		require.Len(t, versions, 1)
+
+		stake, ref, err := k.ReporterStakeWithSnapshot(ctx, from)
+		require.NoError(t, err)
+		require.True(t, stake.Equal(stayAmt))
+		require.Equal(t, uint64(60), ref.Block)
+		require.Equal(t, versions[0], ref.Version)
+		require.Equal(t, versions, stakeSnapshotVersions(t, k, ctx, from.Bytes(), 60))
+		stored, err := k.GetReportStakeSnapshot(ctx, from.Bytes(), 60, ref)
+		require.NoError(t, err)
+		require.Empty(t, originsFor(stored, departing))
+	})
 }
 
 func TestTrackStakeChange(t *testing.T) {

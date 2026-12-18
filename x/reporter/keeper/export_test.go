@@ -28,6 +28,10 @@ func (k Keeper) CleanupOldStakeSnapshotsExported(ctx context.Context, reporter [
 	return k.cleanupOldStakeSnapshots(ctx, reporter)
 }
 
+func (k Keeper) SnapshotReporterStakeNow(ctx context.Context, reporter sdk.AccAddress) error {
+	return k.snapshotReporterStakeNow(ctx, reporter)
+}
+
 func (k Keeper) RemoveReporterForTest(ctx context.Context, reporter []byte) error {
 	return k.removeReporter(ctx, reporter)
 }

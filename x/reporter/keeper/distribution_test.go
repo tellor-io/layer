@@ -8,6 +8,7 @@ import (
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 	"github.com/tellor-io/layer/testutil/sample"
+	"github.com/tellor-io/layer/x/reporter/keeper"
 	"github.com/tellor-io/layer/x/reporter/types"
 
 	"cosmossdk.io/collections"
@@ -627,4 +628,187 @@ func TestReturnFeeExcessFullQueueBondsOntoADifferentValidator(t *testing.T) {
 	require.False(t, has)
 	sk.AssertNotCalled(t, "SetUnbondingDelegationEntry", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything)
 	sk.AssertExpectations(t)
+}
+
+func TestSwitchScheduleRewardShares(t *testing.T) {
+	k, sk, _, _, _, ctx, _ := setupKeeper(t)
+	ctx = ctx.WithBlockTime(time.Now()).WithBlockHeight(10)
+	ms := keeper.NewMsgServerImpl(k)
+
+	from, to := sample.AccAddressBytes(), sample.AccAddressBytes()
+	departing := sample.AccAddressBytes()
+	stayAmt := math.NewInt(1_000_000)
+	departAmt := math.NewInt(3_000_000)
+	incomingAmt := math.NewInt(1_000_000)
+	zeroCommission := math.LegacyZeroDec()
+	require.NoError(t, k.Reporters.Set(ctx, from, types.NewReporter(zeroCommission, types.DefaultMinLoya, "from")))
+	require.NoError(t, k.Reporters.Set(ctx, to, types.NewReporter(zeroCommission, types.DefaultMinLoya, "to")))
+	require.NoError(t, k.Selectors.Set(ctx, from, types.NewSelection(from, 1)))
+	require.NoError(t, k.Selectors.Set(ctx, to, types.NewSelection(to, 1)))
+	require.NoError(t, k.Selectors.Set(ctx, departing, types.NewSelection(from, 1)))
+	mockBondedStake(sk, func(addr sdk.AccAddress) math.Int {
+		switch {
+		case addr.Equals(from):
+			return stayAmt
+		case addr.Equals(to):
+			return incomingAmt
+		default:
+			return departAmt
+		}
+	})
+
+	_, err := k.ReporterStake(ctx, from, nil)
+	require.NoError(t, err)
+	rewardBefore := math.LegacyNewDec(4_000_000)
+	require.NoError(t, k.DivvyingTips(ctx, from, rewardBefore))
+
+	ctx = ctx.WithBlockHeight(11)
+	_, err = ms.SwitchReporter(ctx, &types.MsgSwitchReporter{
+		SelectorAddress: departing.String(),
+		ReporterAddress: to.String(),
+	})
+	require.NoError(t, err)
+	holdSwitchPending(t, k, ctx, from, departing, 1_000)
+
+	queued, err := k.DistributionQueue.Get(ctx, 0)
+	require.NoError(t, err)
+	require.True(t, queued.RewardAmount.Equal(rewardBefore))
+	require.True(t, queued.Total.Equal(stayAmt.Add(departAmt)))
+	gotStay, ok := selectorShareAmount(queued.Selectors, from)
+	require.True(t, ok)
+	require.True(t, gotStay.Equal(stayAmt))
+	gotDepart, ok := selectorShareAmount(queued.Selectors, departing)
+	require.True(t, ok)
+	require.True(t, gotDepart.Equal(departAmt))
+	require.NoError(t, k.ProcessDistributionQueue(ctx, 10))
+
+	fromTips, err := k.SelectorTips.Get(ctx, from)
+	require.NoError(t, err)
+	require.True(t, fromTips.Equal(math.LegacyNewDec(1_000_000)))
+	departTips, err := k.SelectorTips.Get(ctx, departing)
+	require.NoError(t, err)
+	require.True(t, departTips.Equal(math.LegacyNewDec(3_000_000)))
+
+	period, err := k.ReporterPeriodData.Get(ctx, from)
+	require.NoError(t, err)
+	require.True(t, period.Total.Equal(stayAmt))
+	require.True(t, period.RewardAmount.IsZero())
+	_, ok = selectorShareAmount(period.Selectors, departing)
+	require.False(t, ok)
+
+	ctx = ctx.WithBlockHeight(12)
+	require.NoError(t, k.DivvyingTips(ctx, from, math.LegacyNewDec(1_000_000)))
+	require.NoError(t, k.SettleReporter(ctx, from))
+	fromTips, err = k.SelectorTips.Get(ctx, from)
+	require.NoError(t, err)
+	require.True(t, fromTips.Equal(math.LegacyNewDec(2_000_000)))
+	departTips, err = k.SelectorTips.Get(ctx, departing)
+	require.NoError(t, err)
+	require.True(t, departTips.Equal(math.LegacyNewDec(3_000_000)))
+
+	_, err = k.ReporterStake(ctx, to, nil)
+	require.NoError(t, err)
+	incomingPeriod, err := k.ReporterPeriodData.Get(ctx, to)
+	require.NoError(t, err)
+	_, ok = selectorShareAmount(incomingPeriod.Selectors, departing)
+	require.False(t, ok, "the incoming reporter excludes the selector until it snapshots")
+	require.NoError(t, k.DivvyingTips(ctx, to, math.LegacyNewDec(1_000_000)))
+	require.NoError(t, k.SettleReporter(ctx, to))
+	departTips, err = k.SelectorTips.Get(ctx, departing)
+	require.NoError(t, err)
+	require.True(t, departTips.Equal(math.LegacyNewDec(3_000_000)))
+	toTips, err := k.SelectorTips.Get(ctx, to)
+	require.NoError(t, err)
+	require.True(t, toTips.Equal(math.LegacyNewDec(1_000_000)))
+
+	ctx = ctx.WithBlockHeight(1_001)
+	_, err = k.ReporterStake(ctx, to, nil)
+	require.NoError(t, err)
+	incomingPeriod, err = k.ReporterPeriodData.Get(ctx, to)
+	require.NoError(t, err)
+	gotDepart, ok = selectorShareAmount(incomingPeriod.Selectors, departing)
+	require.True(t, ok)
+	require.True(t, gotDepart.Equal(departAmt))
+	require.NoError(t, k.DivvyingTips(ctx, to, math.LegacyNewDec(4_000_000)))
+	require.NoError(t, k.SettleReporter(ctx, to))
+	departTips, err = k.SelectorTips.Get(ctx, departing)
+	require.NoError(t, err)
+	require.True(t, departTips.Equal(math.LegacyNewDec(6_000_000)))
+	toTips, err = k.SelectorTips.Get(ctx, to)
+	require.NoError(t, err)
+	require.True(t, toTips.Equal(math.LegacyNewDec(2_000_000)))
+}
+
+func TestPendingSwitchCancellationRestoresLaterRewards(t *testing.T) {
+	k, sk, _, _, _, ctx, _ := setupKeeper(t)
+	ctx = ctx.WithBlockTime(time.Now()).WithBlockHeight(10)
+	ms := keeper.NewMsgServerImpl(k)
+
+	from, to := sample.AccAddressBytes(), sample.AccAddressBytes()
+	departing := sample.AccAddressBytes()
+	stayAmt := math.NewInt(1_000_000)
+	departAmt := math.NewInt(3_000_000)
+	zeroCommission := math.LegacyZeroDec()
+	require.NoError(t, k.Reporters.Set(ctx, from, types.NewReporter(zeroCommission, types.DefaultMinLoya, "from")))
+	require.NoError(t, k.Reporters.Set(ctx, to, types.NewReporter(zeroCommission, types.DefaultMinLoya, "to")))
+	require.NoError(t, k.Selectors.Set(ctx, from, types.NewSelection(from, 1)))
+	require.NoError(t, k.Selectors.Set(ctx, departing, types.NewSelection(from, 1)))
+	require.NoError(t, k.LastValSetUpdateHeight.Set(ctx, 1))
+	mockBondedStake(sk, func(addr sdk.AccAddress) math.Int {
+		if addr.Equals(from) {
+			return stayAmt
+		}
+		return departAmt
+	})
+
+	_, err := k.ReporterStake(ctx, from, nil)
+	require.NoError(t, err)
+	ctx = ctx.WithBlockHeight(11)
+	_, err = ms.SwitchReporter(ctx, &types.MsgSwitchReporter{
+		SelectorAddress: departing.String(),
+		ReporterAddress: to.String(),
+	})
+	require.NoError(t, err)
+	holdSwitchPending(t, k, ctx, from, departing, 1_000)
+
+	excluded := math.LegacyNewDec(1_000_000)
+	require.NoError(t, k.DivvyingTips(ctx, from, excluded))
+	require.NoError(t, k.Reporters.Remove(ctx, to))
+
+	ctx = ctx.WithBlockHeight(1_001)
+	_, err = k.ReporterStake(ctx, from, nil)
+	require.NoError(t, err)
+
+	queued, err := k.DistributionQueue.Get(ctx, 0)
+	require.NoError(t, err)
+	require.True(t, queued.RewardAmount.Equal(excluded))
+	require.True(t, queued.Total.Equal(stayAmt))
+	_, ok := selectorShareAmount(queued.Selectors, departing)
+	require.False(t, ok)
+	_, err = k.DistributionQueue.Get(ctx, 1)
+	require.ErrorIs(t, err, collections.ErrNotFound)
+	require.NoError(t, k.ProcessDistributionQueue(ctx, 10))
+
+	fromTips, err := k.SelectorTips.Get(ctx, from)
+	require.NoError(t, err)
+	require.True(t, fromTips.Equal(excluded))
+	_, err = k.SelectorTips.Get(ctx, departing)
+	require.ErrorIs(t, err, collections.ErrNotFound)
+
+	period, err := k.ReporterPeriodData.Get(ctx, from)
+	require.NoError(t, err)
+	require.True(t, period.RewardAmount.IsZero())
+	gotDepart, ok := selectorShareAmount(period.Selectors, departing)
+	require.True(t, ok)
+	require.True(t, gotDepart.Equal(departAmt))
+
+	later := math.LegacyNewDec(4_000_000)
+	require.NoError(t, k.DivvyingTips(ctx, from, later))
+	require.NoError(t, k.SettleReporter(ctx, from))
+	fromTips, err = k.SelectorTips.Get(ctx, from)
+	require.NoError(t, err)
+	require.True(t, fromTips.Equal(math.LegacyNewDec(2_000_000)))
+	departTips, err := k.SelectorTips.Get(ctx, departing)
+	require.NoError(t, err)
+	require.True(t, departTips.Equal(math.LegacyNewDec(3_000_000)))
 }
