@@ -490,7 +490,7 @@ func TestPendingSwitchCancelRestoresVotePowerE2E(t *testing.T) {
 	// R2 never reports, so its self-demotion is already past the unlock height.
 	env.scheduleSwitch(t, r2.addr, r3.addr, r2.addr)
 	env.finalizeSwitch(t, r3.info, r2.addr, r3.addr)
-	require.Equal(r1.addr, env.selectorReporter(t, selector), "cancelled selector stays on R1")
+	require.Equal(r1.addr, env.selectorReporter(t, selector), "canceled selector stays on R1")
 	require.Equal(r3.addr, env.selectorReporter(t, r2.addr), "R2 self-demotion lands on R3")
 
 	disputeID := env.openWarning(t)
@@ -501,7 +501,7 @@ func TestPendingSwitchCancelRestoresVotePowerE2E(t *testing.T) {
 		"restored stake must be the post-undelegate amount")
 	// R3's finalize report is the snapshot this dispute reads. R2's self-demotion
 	// arrives in that same report, so the group can include both shell bonds.
-	// The selector was cancelled back to R1.
+	// The selector was canceled back to R1.
 	r3Vote := env.voteSupport(t, r3.addr, disputeID)
 	requireNearTokens(t, r3Vote, r3.bond.Add(r2.bond).Uint64(),
 		"R3 vote is shell stake after the self-demotion, not the selector")

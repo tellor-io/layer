@@ -604,27 +604,27 @@ func BenchmarkMigrateStoreProductionSize(b *testing.B) {
 	}
 }
 
-func migrateAt(t testing.TB, ctx sdk.Context, storeService store.KVStoreService, height int64) sdk.Context {
-	t.Helper()
+func migrateAt(tb testing.TB, ctx sdk.Context, storeService store.KVStoreService, height int64) sdk.Context {
+	tb.Helper()
 	ctx = ctx.WithBlockHeight(height)
 	cdc := codec.NewProtoCodec(codectypes.NewInterfaceRegistry())
-	require.NoError(t, v2.MigrateStore(ctx, storeService, cdc))
+	require.NoError(tb, v2.MigrateStore(ctx, storeService, cdc))
 	return ctx
 }
 
-func setReporter(t testing.TB, k keeper.Keeper, ctx sdk.Context, addr sdk.AccAddress) {
-	t.Helper()
-	require.NoError(t, k.Reporters.Set(ctx, addr.Bytes(), types.NewReporter(types.DefaultMinCommissionRate, types.DefaultMinLoya, "reporter")))
+func setReporter(tb testing.TB, k keeper.Keeper, ctx sdk.Context, addr sdk.AccAddress) {
+	tb.Helper()
+	require.NoError(tb, k.Reporters.Set(ctx, addr.Bytes(), types.NewReporter(types.DefaultMinCommissionRate, types.DefaultMinLoya, "reporter")))
 }
 
-func selectReporter(t testing.TB, k keeper.Keeper, ctx sdk.Context, selector, reporter sdk.AccAddress) {
-	t.Helper()
-	require.NoError(t, k.Selectors.Set(ctx, selector.Bytes(), types.NewSelection(reporter, 1)))
+func selectReporter(tb testing.TB, k keeper.Keeper, ctx sdk.Context, selector, reporter sdk.AccAddress) {
+	tb.Helper()
+	require.NoError(tb, k.Selectors.Set(ctx, selector.Bytes(), types.NewSelection(reporter, 1)))
 }
 
-func setPending(t testing.TB, k keeper.Keeper, ctx sdk.Context, from, selector, to sdk.AccAddress) {
-	t.Helper()
-	require.NoError(t, k.OutgoingPendingSwitches.Set(ctx, collections.Join(from.Bytes(), selector.Bytes()), types.PendingSwitchEntry{
+func setPending(tb testing.TB, k keeper.Keeper, ctx sdk.Context, from, selector, to sdk.AccAddress) {
+	tb.Helper()
+	require.NoError(tb, k.OutgoingPendingSwitches.Set(ctx, collections.Join(from.Bytes(), selector.Bytes()), types.PendingSwitchEntry{
 		ToReporter:  to.Bytes(),
 		UnlockBlock: 50,
 	}))
@@ -638,83 +638,83 @@ func amounts(total int64, origins ...*types.TokenOriginInfo) types.DelegationsAm
 	return types.DelegationsAmounts{Total: math.NewInt(total), TokenOrigins: origins}
 }
 
-func setSnap(t testing.TB, k keeper.Keeper, ctx sdk.Context, reporter sdk.AccAddress, block, version uint64, snap types.DelegationsAmounts) {
-	t.Helper()
-	require.NoError(t, k.StakeSnapshots.Set(ctx, collections.Join3(reporter.Bytes(), block, version), snap))
+func setSnap(tb testing.TB, k keeper.Keeper, ctx sdk.Context, reporter sdk.AccAddress, block, version uint64, snap types.DelegationsAmounts) {
+	tb.Helper()
+	require.NoError(tb, k.StakeSnapshots.Set(ctx, collections.Join3(reporter.Bytes(), block, version), snap))
 }
 
-func mustGetSnap(t testing.TB, k keeper.Keeper, ctx sdk.Context, reporter sdk.AccAddress, block, version uint64) types.DelegationsAmounts {
-	t.Helper()
+func mustGetSnap(tb testing.TB, k keeper.Keeper, ctx sdk.Context, reporter sdk.AccAddress, block, version uint64) types.DelegationsAmounts {
+	tb.Helper()
 	got, err := k.StakeSnapshots.Get(ctx, collections.Join3(reporter.Bytes(), block, version))
-	require.NoError(t, err)
+	require.NoError(tb, err)
 	return got
 }
 
-func newestSnap(t testing.TB, k keeper.Keeper, ctx sdk.Context, reporter sdk.AccAddress) (uint64, uint64, types.DelegationsAmounts) {
-	t.Helper()
+func newestSnap(tb testing.TB, k keeper.Keeper, ctx sdk.Context, reporter sdk.AccAddress) (uint64, uint64, types.DelegationsAmounts) {
+	tb.Helper()
 	rng := new(collections.Range[collections.Triple[[]byte, uint64, uint64]]).
 		StartInclusive(collections.Join3(reporter.Bytes(), uint64(0), uint64(0))).
 		EndInclusive(collections.Join3(reporter.Bytes(), ^uint64(0), ^uint64(0))).
 		Descending()
 	iter, err := k.StakeSnapshots.Iterate(ctx, rng)
-	require.NoError(t, err)
+	require.NoError(tb, err)
 	defer iter.Close()
-	require.True(t, iter.Valid())
+	require.True(tb, iter.Valid())
 	kv, err := iter.KeyValue()
-	require.NoError(t, err)
+	require.NoError(tb, err)
 	return kv.Key.K2(), kv.Key.K3(), kv.Value
 }
 
-func countSnapshots(t testing.TB, k keeper.Keeper, ctx sdk.Context) int {
-	t.Helper()
+func countSnapshots(tb testing.TB, k keeper.Keeper, ctx sdk.Context) int {
+	tb.Helper()
 	n := 0
 	err := k.StakeSnapshots.Walk(ctx, nil, func(collections.Triple[[]byte, uint64, uint64], types.DelegationsAmounts) (bool, error) {
 		n++
 		return false, nil
 	})
-	require.NoError(t, err)
+	require.NoError(tb, err)
 	return n
 }
 
-func snapshotCount(t testing.TB, k keeper.Keeper, ctx sdk.Context, reporter sdk.AccAddress) int {
-	t.Helper()
+func snapshotCount(tb testing.TB, k keeper.Keeper, ctx sdk.Context, reporter sdk.AccAddress) int {
+	tb.Helper()
 	n := 0
 	err := k.StakeSnapshots.Walk(ctx, collections.NewPrefixedTripleRange[[]byte, uint64, uint64](reporter.Bytes()), func(collections.Triple[[]byte, uint64, uint64], types.DelegationsAmounts) (bool, error) {
 		n++
 		return false, nil
 	})
-	require.NoError(t, err)
+	require.NoError(tb, err)
 	return n
 }
 
-func requireOrigins(t testing.TB, got types.DelegationsAmounts, total int64, origins ...*types.TokenOriginInfo) {
-	t.Helper()
-	require.Truef(t, got.Total.Equal(math.NewInt(total)), "total %s", got.Total)
-	require.Len(t, got.TokenOrigins, len(origins))
+func requireOrigins(tb testing.TB, got types.DelegationsAmounts, total int64, origins ...*types.TokenOriginInfo) {
+	tb.Helper()
+	require.Truef(tb, got.Total.Equal(math.NewInt(total)), "total %s", got.Total)
+	require.Len(tb, got.TokenOrigins, len(origins))
 	for i, want := range origins {
-		require.Equal(t, want.DelegatorAddress, got.TokenOrigins[i].DelegatorAddress)
-		require.Equal(t, want.ValidatorAddress, got.TokenOrigins[i].ValidatorAddress)
-		require.True(t, want.Amount.Equal(got.TokenOrigins[i].Amount))
+		require.Equal(tb, want.DelegatorAddress, got.TokenOrigins[i].DelegatorAddress)
+		require.Equal(tb, want.ValidatorAddress, got.TokenOrigins[i].ValidatorAddress)
+		require.True(tb, want.Amount.Equal(got.TokenOrigins[i].Amount))
 	}
 }
 
-func requireSnapEqual(t testing.TB, want, got types.DelegationsAmounts) {
-	t.Helper()
+func requireSnapEqual(tb testing.TB, want, got types.DelegationsAmounts) {
+	tb.Helper()
 	if want.Total.IsNil() {
-		require.True(t, got.Total.IsNil())
+		require.True(tb, got.Total.IsNil())
 	} else {
-		require.Truef(t, want.Total.Equal(got.Total), "total %s", got.Total)
+		require.Truef(tb, want.Total.Equal(got.Total), "total %s", got.Total)
 	}
-	require.Len(t, got.TokenOrigins, len(want.TokenOrigins))
+	require.Len(tb, got.TokenOrigins, len(want.TokenOrigins))
 	for i, origin := range want.TokenOrigins {
-		require.Equal(t, origin.DelegatorAddress, got.TokenOrigins[i].DelegatorAddress)
-		require.Equal(t, origin.ValidatorAddress, got.TokenOrigins[i].ValidatorAddress)
-		require.True(t, origin.Amount.Equal(got.TokenOrigins[i].Amount))
+		require.Equal(tb, origin.DelegatorAddress, got.TokenOrigins[i].DelegatorAddress)
+		require.Equal(tb, origin.ValidatorAddress, got.TokenOrigins[i].ValidatorAddress)
+		require.True(tb, origin.Amount.Equal(got.TokenOrigins[i].Amount))
 	}
 }
 
-func queuedFor(t testing.TB, k keeper.Keeper, ctx sdk.Context, reporter sdk.AccAddress) (types.DistributionQueueItem, bool) {
-	t.Helper()
+func queuedFor(tb testing.TB, k keeper.Keeper, ctx sdk.Context, reporter sdk.AccAddress) (types.DistributionQueueItem, bool) {
+	tb.Helper()
 	var found types.DistributionQueueItem
 	ok := false
 	err := k.DistributionQueue.Walk(ctx, nil, func(_ uint64, item types.DistributionQueueItem) (bool, error) {
@@ -725,7 +725,7 @@ func queuedFor(t testing.TB, k keeper.Keeper, ctx sdk.Context, reporter sdk.AccA
 		}
 		return false, nil
 	})
-	require.NoError(t, err)
+	require.NoError(tb, err)
 	return found, ok
 }
 
