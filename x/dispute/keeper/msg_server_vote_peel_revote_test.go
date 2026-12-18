@@ -70,6 +70,7 @@ func (s *KeeperTestSuite) TestMsgVote_PeelThenReporterRevote() {
 	selector := sample.AccAddressBytes()
 
 	s.setupMsgVoteDispute(disputeID, blockNum, hashID)
+	ctx = s.ctx
 
 	s.reporterKeeper.On("Delegation", mock.Anything, reporter).
 		Return(reportertypes.Selection{Reporter: reporter}, nil)
@@ -180,6 +181,7 @@ func (s *KeeperTestSuite) TestMsgVote_ReporterRevote_ErrVoteCountUnderflowOnCorr
 	reporter := sample.AccAddressBytes()
 
 	s.setupMsgVoteDispute(disputeID, blockNum, hashID)
+	ctx = s.ctx
 
 	require.NoError(s.disputeKeeper.VoteCountsByGroup.Set(ctx, disputeID, types.StakeholderVoteCounts{
 		Reporters: types.VoteCounts{Support: 70, Against: 30},
@@ -225,6 +227,7 @@ func (s *KeeperTestSuite) TestMsgVote_VoteThenSwitchThenRevote() {
 	selector := sample.AccAddressBytes()
 
 	s.setupMsgVoteDispute(disputeID, blockNum, hashID)
+	ctx = s.ctx
 	require.NoError(s.disputeKeeper.Disputes.Set(ctx, disputeID, types.Dispute{
 		HashId:        hashID,
 		DisputeId:     disputeID,
@@ -495,6 +498,7 @@ func (s *KeeperTestSuite) TestMsgVote_LiveReporterVotedEvidenceSnapshotStillHold
 	selector := sample.AccAddressBytes()
 
 	s.setupMsgVoteDispute(disputeID, blockNum, hashID)
+	ctx = s.ctx
 	require.NoError(s.disputeKeeper.Disputes.Set(ctx, disputeID, types.Dispute{
 		HashId:        hashID,
 		DisputeId:     disputeID,
@@ -663,6 +667,7 @@ func (s *KeeperTestSuite) TestMsgVote_SameChoiceWithCountedStakeStillRejected() 
 	reporter := sample.AccAddressBytes()
 
 	s.setupMsgVoteDispute(disputeID, blockNum, hashID)
+	ctx = s.ctx
 
 	s.reporterKeeper.On("Delegation", mock.Anything, reporter).
 		Return(reportertypes.Selection{Reporter: reporter}, nil)

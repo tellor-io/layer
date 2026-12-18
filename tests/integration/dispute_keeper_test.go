@@ -113,7 +113,7 @@ func (s *IntegrationTestSuite) TestVotingOnDispute() {
 	// set block info directly for ease (need validators to call endblocker)
 	err = s.Setup.Disputekeeper.SetBlockInfo(s.Setup.Ctx, dispute.DisputeId)
 	s.NoError(err)
-	s.Setup.Ctx = s.Setup.Ctx.WithBlockHeight(s.Setup.Ctx.BlockHeight() + 1)
+	s.enterDisputeVotingPeriod(dispute.DisputeId)
 	// vote from team
 	teamAddr, err := s.Setup.Disputekeeper.GetTeamAddress(s.Setup.Ctx)
 	s.NoError(err)
@@ -311,6 +311,7 @@ func (s *IntegrationTestSuite) TestExecuteVoteInvalid() {
 	s.NoError(err)
 	err = s.Setup.Disputekeeper.SetBlockInfo(s.Setup.Ctx, d.DisputeId)
 	s.NoError(err)
+	s.enterDisputeVotingPeriod(d.DisputeId)
 
 	s.NoError(dispute.CheckOpenDisputesForExpiration(s.Setup.Ctx, s.Setup.Disputekeeper))
 	votes := []types.MsgVote{
@@ -459,6 +460,7 @@ func (s *IntegrationTestSuite) TestExecuteVoteNoQuorumInvalid() {
 	// set block info directly for ease (need validators to call endblocker)
 	err = s.Setup.Disputekeeper.SetBlockInfo(s.Setup.Ctx, dispute.DisputeId)
 	s.NoError(err)
+	s.enterDisputeVotingPeriod(dispute.DisputeId)
 
 	vote := []types.MsgVote{
 		{
@@ -554,6 +556,7 @@ func (s *IntegrationTestSuite) TestExecuteVoteSupport() {
 	// set block info directly for ease (need validators to call endblocker)
 	err = s.Setup.Disputekeeper.SetBlockInfo(s.Setup.Ctx, dispute.DisputeId)
 	s.NoError(err)
+	s.enterDisputeVotingPeriod(dispute.DisputeId)
 
 	votersBalanceBefore := map[string]sdk.Coin{
 		repAddr.String():       s.Setup.Bankkeeper.GetBalance(s.Setup.Ctx, repAddr, s.Setup.Denom),
@@ -717,6 +720,7 @@ func (s *IntegrationTestSuite) TestExecuteVoteAgainst() {
 	// set block info directly for ease (need validators to call endblocker)
 	err = s.Setup.Disputekeeper.SetBlockInfo(s.Setup.Ctx, dispute.DisputeId)
 	s.NoError(err)
+	s.enterDisputeVotingPeriod(dispute.DisputeId)
 
 	votersBalanceBefore := map[string]sdk.Coin{
 		repAddr.String():       s.Setup.Bankkeeper.GetBalance(s.Setup.Ctx, repAddr, s.Setup.Denom),
@@ -886,6 +890,7 @@ func (s *IntegrationTestSuite) TestDisputeFiveRounds5thRdNewPayer() {
 	s.NoError(err)
 	err = s.Setup.Disputekeeper.SetBlockInfo(s.Setup.Ctx, dispute.DisputeId)
 	s.NoError(err)
+	s.enterDisputeVotingPeriod(dispute.DisputeId)
 
 	// assert fee is correct
 	expectedRd1Fee := reporter1StakeBefore.QuoRaw(100) // 1% of reporter1StakeBefore
@@ -1277,6 +1282,7 @@ func (s *IntegrationTestSuite) TestDisputeFiveRounds1Payer() {
 	s.NoError(err)
 	err = s.Setup.Disputekeeper.SetBlockInfo(s.Setup.Ctx, dispute.DisputeId)
 	s.NoError(err)
+	s.enterDisputeVotingPeriod(dispute.DisputeId)
 
 	// assert fee is correct
 	expectedRd1Fee := reporter1StakeBefore.QuoRaw(100) // 1% of reporter1StakeBefore
@@ -1675,6 +1681,7 @@ func (s *IntegrationTestSuite) TestDisputeFiveRoundsTwoFeePayers() {
 	s.NoError(err)
 	err = s.Setup.Disputekeeper.SetBlockInfo(s.Setup.Ctx, dispute.DisputeId)
 	s.NoError(err)
+	s.enterDisputeVotingPeriod(dispute.DisputeId)
 
 	// assert fee is correct
 	expectedRd1Fee := reporter1StakeBefore.QuoRaw(100) // 1% of reporter1StakeBefore
@@ -2156,6 +2163,7 @@ func (s *IntegrationTestSuite) TestDisputeTwoDelegations() {
 	}
 	// set block info directly
 	s.NoError(s.Setup.Disputekeeper.BlockInfo.Set(s.Setup.Ctx, dispute.HashId, blockInfo))
+	s.enterDisputeVotingPeriod(dispute.DisputeId)
 
 	// verify balances are correct
 	val1StakeAfterDispute, err := s.Setup.Stakingkeeper.GetValidator(s.Setup.Ctx, valValAddrs[0])
@@ -2307,6 +2315,7 @@ func (s *IntegrationTestSuite) TestNoQorumSingleRound() {
 	// set block info directly for ease (need validators to call endblocker)
 	err = s.Setup.Disputekeeper.SetBlockInfo(s.Setup.Ctx, dispute.DisputeId)
 	s.NoError(err)
+	s.enterDisputeVotingPeriod(dispute.DisputeId)
 
 	teamAddr, err := s.Setup.Disputekeeper.GetTeamAddress(s.Setup.Ctx)
 	s.NoError(err)

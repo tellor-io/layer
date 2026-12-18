@@ -25,14 +25,6 @@ func (s *KeeperTestSuite) TestVote() {
 	// Create dispute
 	addr, dispute := s.TestMsgProposeDisputeFromAccount()
 
-	s.oracleKeeper.On("GetTipsAtBlockForTipper", s.ctx, uint64(s.ctx.BlockHeight()), addr).Return(math.NewInt(10), nil)
-	s.reporterKeeper.On("Delegation", s.ctx, addr).Return(reportertypes.Selection{
-		LockedUntilTime:  time.Now().Add(-1 * time.Hour),
-		Reporter:         addr.Bytes(),
-		DelegationsCount: 1,
-	}, nil)
-	s.reporterKeeper.On("GetReporterTokensAtBlock", s.ctx, addr.Bytes(), uint64(s.ctx.BlockHeight())).Return(math.NewInt(10), nil)
-
 	// need to manually call setblock info - happens in endblock normally
 	err := s.disputeKeeper.SetBlockInfo(s.ctx, dispute.DisputeId)
 	s.NoError(err)
@@ -41,6 +33,19 @@ func (s *KeeperTestSuite) TestVote() {
 		Id:    1,
 		Vote:  types.VoteEnum_VOTE_SUPPORT,
 	}
+	_, err = s.msgServer.Vote(s.ctx, &voteMsg)
+	s.ErrorIs(err, types.ErrVotingNotStarted)
+
+	// Voting opens on the next block. Power still reads the open-height snapshot.
+	s.ctx = s.ctx.WithBlockHeight(s.ctx.BlockHeight() + 1)
+	s.oracleKeeper.On("GetTipsAtBlockForTipper", s.ctx, dispute.BlockNumber, addr).Return(math.NewInt(10), nil)
+	s.reporterKeeper.On("Delegation", s.ctx, addr).Return(reportertypes.Selection{
+		LockedUntilTime:  time.Now().Add(-1 * time.Hour),
+		Reporter:         addr.Bytes(),
+		DelegationsCount: 1,
+	}, nil)
+	s.reporterKeeper.On("GetReporterTokensAtBlock", s.ctx, addr.Bytes(), dispute.BlockNumber).Return(math.NewInt(10), nil)
+
 	// vote should have started
 	_, err = s.msgServer.Vote(s.ctx, &voteMsg)
 	s.NoError(err)
@@ -219,6 +224,7 @@ func BenchmarkMsgVote(b *testing.B) {
 		if err != nil {
 			b.Fatal(err)
 		}
+		iterationCtx = iterationCtx.WithBlockHeight(iterationCtx.BlockHeight() + 1)
 		b.StartTimer()
 
 		// Submit vote

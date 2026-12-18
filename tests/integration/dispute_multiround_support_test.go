@@ -95,11 +95,11 @@ func (s *IntegrationTestSuite) ensureDisputeBlockInfo(disputeId uint64) {
 	dispute, err := s.Setup.Disputekeeper.Disputes.Get(s.Setup.Ctx, disputeId)
 	s.NoError(err)
 	_, err = s.Setup.Disputekeeper.GetBlockInfo(s.Setup.Ctx, dispute)
-	if err == nil {
-		return
+	if err != nil {
+		s.ErrorIs(err, collections.ErrNotFound)
+		s.NoError(s.Setup.Disputekeeper.SetBlockInfo(s.Setup.Ctx, dispute.DisputeId))
 	}
-	s.ErrorIs(err, collections.ErrNotFound)
-	s.NoError(s.Setup.Disputekeeper.SetBlockInfo(s.Setup.Ctx, dispute.DisputeId))
+	s.enterDisputeVotingPeriod(disputeId)
 }
 
 func (s *IntegrationTestSuite) markRoundUnresolved(msgServer types.MsgServer, disputeId uint64, voter sdk.AccAddress) {

@@ -1155,6 +1155,7 @@ func (s *IntegrationTestSuite) TestDisputeVoteSkipsLockedSelectorPendingSwitch()
 		d, err := s.Setup.Disputekeeper.Disputes.Get(s.Setup.Ctx, disputeID)
 		s.NoError(err)
 		s.NoError(s.Setup.Disputekeeper.SetBlockInfo(s.Setup.Ctx, d.DisputeId))
+		s.enterDisputeVotingPeriod(disputeID)
 
 		repP, err := s.Setup.Disputekeeper.SetVoterReporterStake(
 			s.Setup.Ctx, disputeID, selector, d.BlockNumber,
@@ -1239,6 +1240,7 @@ func (s *IntegrationTestSuite) TestDisputeVoteSkipsLockedSelectorPendingSwitch()
 		d, err := s.Setup.Disputekeeper.Disputes.Get(s.Setup.Ctx, disputeID)
 		s.NoError(err)
 		s.NoError(s.Setup.Disputekeeper.SetBlockInfo(s.Setup.Ctx, d.DisputeId))
+		s.enterDisputeVotingPeriod(disputeID)
 
 		tallyBefore := disputetypes.StakeholderVoteCounts{}
 
