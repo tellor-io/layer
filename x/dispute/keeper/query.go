@@ -214,8 +214,8 @@ func (k Querier) Tally(ctx context.Context, req *types.QueryDisputesTallyRequest
 		return &types.QueryDisputesTallyResponse{}, err
 	}
 
-	// use hashID to get blockInfo which has tips and reporter power stored in it
-	blockInfo, err := k.Keeper.BlockInfo.Get(ctx, dispute.HashId)
+	// BlockInfo holds this round's tip and reporter-power totals.
+	blockInfo, err := k.Keeper.GetBlockInfo(ctx, dispute)
 	if err != nil {
 		if errors.Is(err, collections.ErrNotFound) {
 			blockInfo.TotalReporterPower = math.ZeroInt()

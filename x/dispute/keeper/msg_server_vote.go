@@ -30,6 +30,9 @@ func (k msgServer) Vote(goCtx context.Context, msg *types.MsgVote) (*types.MsgVo
 	if dispute.DisputeStatus != types.Voting {
 		return nil, types.ErrDisputeNotInVotingState
 	}
+	if int64(dispute.DisputeStartBlock) == ctx.BlockHeight() {
+		return nil, types.ErrVotingNotStarted
+	}
 	vote, err := k.Keeper.Votes.Get(ctx, msg.Id)
 	if err != nil {
 		if errors.Is(err, collections.ErrNotFound) {

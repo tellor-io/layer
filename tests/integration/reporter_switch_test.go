@@ -751,7 +751,7 @@ func (s *IntegrationTestSuite) TestReporterSwitchMinorDisputeOutcomes() {
 
 			d, err := s.Setup.Disputekeeper.Disputes.Get(s.Setup.Ctx, disputeID)
 			s.NoError(err)
-			s.NoError(s.Setup.Disputekeeper.SetBlockInfo(s.Setup.Ctx, d.HashId))
+			s.NoError(s.Setup.Disputekeeper.SetBlockInfo(s.Setup.Ctx, d.DisputeId))
 
 			teamAddr, err := s.Setup.Disputekeeper.GetTeamAddress(s.Setup.Ctx)
 			s.NoError(err)
@@ -867,7 +867,7 @@ func (s *IntegrationTestSuite) executeMinorDisputeAgainst(
 
 	d, err := s.Setup.Disputekeeper.Disputes.Get(s.Setup.Ctx, disputeID)
 	s.NoError(err)
-	s.NoError(s.Setup.Disputekeeper.SetBlockInfo(s.Setup.Ctx, d.HashId))
+	s.NoError(s.Setup.Disputekeeper.SetBlockInfo(s.Setup.Ctx, d.DisputeId))
 
 	teamAddr, err := s.Setup.Disputekeeper.GetTeamAddress(s.Setup.Ctx)
 	s.NoError(err)
@@ -1154,7 +1154,8 @@ func (s *IntegrationTestSuite) TestDisputeVoteSkipsLockedSelectorPendingSwitch()
 
 		d, err := s.Setup.Disputekeeper.Disputes.Get(s.Setup.Ctx, disputeID)
 		s.NoError(err)
-		s.NoError(s.Setup.Disputekeeper.SetBlockInfo(s.Setup.Ctx, d.HashId))
+		s.NoError(s.Setup.Disputekeeper.SetBlockInfo(s.Setup.Ctx, d.DisputeId))
+		s.enterDisputeVotingPeriod(disputeID)
 
 		repP, err := s.Setup.Disputekeeper.SetVoterReporterStake(
 			s.Setup.Ctx, disputeID, selector, d.BlockNumber,
@@ -1238,7 +1239,8 @@ func (s *IntegrationTestSuite) TestDisputeVoteSkipsLockedSelectorPendingSwitch()
 
 		d, err := s.Setup.Disputekeeper.Disputes.Get(s.Setup.Ctx, disputeID)
 		s.NoError(err)
-		s.NoError(s.Setup.Disputekeeper.SetBlockInfo(s.Setup.Ctx, d.HashId))
+		s.NoError(s.Setup.Disputekeeper.SetBlockInfo(s.Setup.Ctx, d.DisputeId))
+		s.enterDisputeVotingPeriod(disputeID)
 
 		tallyBefore := disputetypes.StakeholderVoteCounts{}
 

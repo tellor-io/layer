@@ -3,6 +3,7 @@ package keeper
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -329,16 +330,17 @@ func (k Keeper) AddDisputeRound(ctx sdk.Context, sender sdk.AccAddress, dispute 
 	dispute.DisputeStartTime = ctx.BlockTime()
 	// add 3 days to block time
 	dispute.DisputeEndTime = ctx.BlockTime().Add(THREE_DAYS)
-	dispute.DisputeStartBlock = uint64(ctx.BlockHeight())
+	// Voting power for this round freezes at the height the round opens, the same
+	// way round 1 freezes at the dispute open. EndBlocker writes BlockInfo for the
+	// new dispute id after this block's delegations and tips.
+	roundHeight := uint64(ctx.BlockHeight())
+	dispute.DisputeStartBlock = roundHeight
+	dispute.BlockNumber = roundHeight
 	dispute.DisputeRound++
 	dispute.PrevDisputeIds = append(dispute.PrevDisputeIds, disputeId)
 
 	err := k.Disputes.Set(ctx, dispute.DisputeId, dispute)
 	if err != nil {
-		return err
-	}
-	// re-snapshot the vote denominator for the new round (BlockInfo is keyed by HashId)
-	if err := k.SetBlockInfo(ctx, dispute.HashId); err != nil {
 		return err
 	}
 	ctx.EventManager().EmitEvents(sdk.Events{
@@ -351,8 +353,19 @@ func (k Keeper) AddDisputeRound(ctx sdk.Context, sender sdk.AccAddress, dispute 
 	return k.SetStartVote(ctx, dispute.DisputeId) // starting voting immediately
 }
 
-// creates a snapshot of total reporter power and total tips
-func (k Keeper) SetBlockInfo(ctx context.Context, hashId []byte) error {
+// DisputeBlockInfoKey is the per-dispute BlockInfo key. Legacy snapshots remain
+// keyed by the report hash so existing disputes stay readable. A 0x01 prefix
+// keeps a dispute id from colliding with those hashes.
+func DisputeBlockInfoKey(disputeID uint64) []byte {
+	key := make([]byte, 9)
+	key[0] = 0x01
+	binary.BigEndian.PutUint64(key[1:], disputeID)
+	return key
+}
+
+// SetBlockInfo snapshots total reporter power and total user tips for one dispute.
+// EndBlocker calls this after the block's delegations and tips are final.
+func (k Keeper) SetBlockInfo(ctx context.Context, disputeId uint64) error {
 	tp, err := k.reporterKeeper.TotalReporterPower(ctx)
 	if err != nil {
 		return err
@@ -365,7 +378,24 @@ func (k Keeper) SetBlockInfo(ctx context.Context, hashId []byte) error {
 		TotalReporterPower: tp,
 		TotalUserTips:      tips,
 	}
-	return k.BlockInfo.Set(ctx, hashId, blockInfo)
+	return k.BlockInfo.Set(ctx, DisputeBlockInfoKey(disputeId), blockInfo)
+}
+
+// GetBlockInfo returns the denominator snapshot for this dispute. A round opened
+// at the current height has no snapshot until EndBlocker, and must not reuse an
+// earlier round's hash-keyed totals.
+func (k Keeper) GetBlockInfo(ctx context.Context, dispute types.Dispute) (types.BlockInfo, error) {
+	info, err := k.BlockInfo.Get(ctx, DisputeBlockInfoKey(dispute.DisputeId))
+	if err == nil {
+		return info, nil
+	}
+	if !errors.Is(err, collections.ErrNotFound) {
+		return types.BlockInfo{}, err
+	}
+	if dispute.DisputeRound > 1 && dispute.BlockNumber == uint64(sdk.UnwrapSDKContext(ctx).BlockHeight()) {
+		return types.BlockInfo{}, collections.ErrNotFound
+	}
+	return k.BlockInfo.Get(ctx, dispute.HashId)
 }
 
 // selectorSwitchPruneBatch bounds how many selector histories one block rewrites.

@@ -3,6 +3,7 @@ package keeper_test
 import (
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/tellor-io/layer/testutil/sample"
 	layertypes "github.com/tellor-io/layer/types"
@@ -346,6 +347,77 @@ func (s *KeeperTestSuite) TestTallyVote() {
 	}
 }
 
+func (s *KeeperTestSuite) TestTallyVoteZeroGroupDenominator() {
+	testCases := []struct {
+		name       string
+		disputeID  uint64
+		blockInfo  types.BlockInfo
+		voteCounts types.StakeholderVoteCounts
+		voter      types.Voter
+	}{
+		{
+			name:      "user votes with zero total tips",
+			disputeID: 100,
+			blockInfo: types.BlockInfo{
+				TotalReporterPower: math.NewInt(100),
+				TotalUserTips:      math.ZeroInt(),
+			},
+			voteCounts: types.StakeholderVoteCounts{
+				Users: types.VoteCounts{Support: 10},
+			},
+			voter: types.Voter{
+				Vote:       types.VoteEnum_VOTE_SUPPORT,
+				VoterPower: math.NewInt(10),
+			},
+		},
+		{
+			name:      "reporter votes with zero total reporter power",
+			disputeID: 101,
+			blockInfo: types.BlockInfo{
+				TotalReporterPower: math.ZeroInt(),
+				TotalUserTips:      math.NewInt(100),
+			},
+			voteCounts: types.StakeholderVoteCounts{
+				Reporters: types.VoteCounts{Support: 10},
+			},
+			voter: types.Voter{
+				Vote:          types.VoteEnum_VOTE_SUPPORT,
+				ReporterPower: math.NewInt(10),
+			},
+		},
+	}
+
+	for _, tc := range testCases {
+		s.Run(tc.name, func() {
+			ctx := s.ctx.WithBlockTime(time.Now())
+			hashID := []byte(fmt.Sprintf("zero-denominator-%d", tc.disputeID))
+			voter := sample.AccAddressBytes()
+
+			s.Require().NoError(s.disputeKeeper.Votes.Set(ctx, tc.disputeID, types.Vote{
+				Id:         tc.disputeID,
+				VoteEnd:    ctx.BlockTime().Add(-time.Second),
+				VoteResult: types.VoteResult_NO_TALLY,
+			}))
+			s.Require().NoError(s.disputeKeeper.Disputes.Set(ctx, tc.disputeID, types.Dispute{
+				HashId:         hashID,
+				DisputeId:      tc.disputeID,
+				DisputeStatus:  types.Voting,
+				DisputeEndTime: ctx.BlockTime().Add(time.Hour),
+				DisputeRound:   1,
+				Open:           true,
+			}))
+			s.Require().NoError(s.disputeKeeper.BlockInfo.Set(ctx, hashID, tc.blockInfo))
+			s.Require().NoError(s.disputeKeeper.VoteCountsByGroup.Set(ctx, tc.disputeID, tc.voteCounts))
+			s.Require().NoError(s.disputeKeeper.Voter.Set(ctx, collections.Join(tc.disputeID, voter.Bytes()), tc.voter))
+
+			s.Require().NoError(s.disputeKeeper.TallyVote(ctx, tc.disputeID))
+			vote, err := s.disputeKeeper.Votes.Get(ctx, tc.disputeID)
+			s.Require().NoError(err)
+			s.Equal(types.VoteResult_NO_QUORUM_MAJORITY_INVALID, vote.VoteResult)
+		})
+	}
+}
+
 func (s *KeeperTestSuite) TestUpdateDispute() {
 	k := s.disputeKeeper
 	ctx := s.ctx
@@ -520,4 +592,114 @@ func (s *KeeperTestSuite) TestUpdateDispute() {
 	voteRes, err = k.Votes.Get(ctx, id)
 	require.NoError(err)
 	require.Equal(types.VoteResult_INVALID, voteRes.VoteResult, "two-way tie with quorum should result in INVALID")
+}
+
+// TestTallyVoteUsesIdKeyedBlockInfo: a past round 2 has both snapshots. User votes
+// of 10 against id-keyed tips of 10 fill the user group. The same votes against the
+// hash-keyed tip total do not. Team plus a full user group reaches quorum and a
+// 2_000_000 scaled support; team plus the hash ratio does not reach quorum.
+func (s *KeeperTestSuite) TestTallyVoteUsesIdKeyedBlockInfo() {
+	k := s.disputeKeeper
+	ctx := s.ctx.WithBlockHeight(100).WithBlockTime(time.Now())
+	const disputeID uint64 = 20
+	hashID := []byte("tally-id-versus-hash")
+	idInfo := types.BlockInfo{
+		TotalReporterPower: math.NewInt(7),
+		TotalUserTips:      math.NewInt(10),
+	}
+	hashInfo := types.BlockInfo{
+		TotalReporterPower: math.NewInt(9_000_000),
+		TotalUserTips:      math.NewInt(10_000_000),
+	}
+	dispute := types.Dispute{
+		HashId:         hashID,
+		DisputeId:      disputeID,
+		DisputeStatus:  types.Voting,
+		DisputeRound:   2,
+		BlockNumber:    40,
+		DisputeEndTime: ctx.BlockTime().Add(time.Hour),
+		Open:           true,
+	}
+	s.Require().NoError(k.Disputes.Set(ctx, disputeID, dispute))
+	s.Require().NoError(k.BlockInfo.Set(ctx, disputekeeper.DisputeBlockInfoKey(disputeID), idInfo))
+	s.Require().NoError(k.BlockInfo.Set(ctx, hashID, hashInfo))
+	s.seedTeamAndUserSupport(ctx, disputeID, 10)
+
+	info, err := k.GetBlockInfo(ctx, dispute)
+	s.Require().NoError(err)
+	s.Equal(idInfo, info)
+	userVotes := math.NewInt(10)
+	scaledSupport := layertypes.PowerReduction.Add(userVotes.Mul(layertypes.PowerReduction).Quo(info.TotalUserTips))
+	s.Equal(math.NewInt(2_000_000), scaledSupport)
+
+	s.Require().NoError(k.TallyVote(ctx, disputeID))
+	vote, err := k.Votes.Get(ctx, disputeID)
+	s.Require().NoError(err)
+	s.Equal(types.VoteResult_SUPPORT, vote.VoteResult)
+	stored, err := k.Disputes.Get(ctx, disputeID)
+	s.Require().NoError(err)
+	s.Equal(types.Resolved, stored.DisputeStatus)
+	s.True(stored.PendingExecution)
+	s.False(stored.Open)
+}
+
+// TestTallyVoteLegacyRoundReadsHashSnapshot: an in-flight round 2 whose block is
+// already in the past still has its snapshot only under the report hash.
+func (s *KeeperTestSuite) TestTallyVoteLegacyRoundReadsHashSnapshot() {
+	k := s.disputeKeeper
+	ctx := s.ctx.WithBlockHeight(100).WithBlockTime(time.Now())
+	const disputeID uint64 = 21
+	hashID := []byte("legacy-round-hash")
+	hashInfo := types.BlockInfo{
+		TotalReporterPower: math.NewInt(20),
+		TotalUserTips:      math.NewInt(10),
+	}
+	dispute := types.Dispute{
+		HashId:         hashID,
+		DisputeId:      disputeID,
+		DisputeStatus:  types.Voting,
+		DisputeRound:   2,
+		BlockNumber:    40,
+		DisputeEndTime: ctx.BlockTime().Add(time.Hour),
+		Open:           true,
+	}
+	s.Require().NoError(k.Disputes.Set(ctx, disputeID, dispute))
+	s.Require().NoError(k.BlockInfo.Set(ctx, hashID, hashInfo))
+	hasIDKey, err := k.BlockInfo.Has(ctx, disputekeeper.DisputeBlockInfoKey(disputeID))
+	s.Require().NoError(err)
+	s.False(hasIDKey)
+	s.seedTeamAndUserSupport(ctx, disputeID, 10)
+
+	info, err := k.GetBlockInfo(ctx, dispute)
+	s.Require().NoError(err)
+	s.Equal(hashInfo, info)
+
+	s.Require().NoError(k.TallyVote(ctx, disputeID))
+	vote, err := k.Votes.Get(ctx, disputeID)
+	s.Require().NoError(err)
+	s.Equal(types.VoteResult_SUPPORT, vote.VoteResult)
+
+	res, err := disputekeeper.NewQuerier(k).Tally(ctx, &types.QueryDisputesTallyRequest{DisputeId: disputeID})
+	s.Require().NoError(err)
+	s.Equal(uint64(10), res.Users.TotalGroupPower)
+	s.Equal(uint64(20), res.Reporters.TotalGroupPower)
+}
+
+func (s *KeeperTestSuite) seedTeamAndUserSupport(ctx sdk.Context, disputeID, userSupport uint64) {
+	k := s.disputeKeeper
+	teamAddr, err := k.GetTeamAddress(ctx)
+	s.Require().NoError(err)
+	s.Require().NoError(k.Votes.Set(ctx, disputeID, types.Vote{
+		Id:         disputeID,
+		VoteEnd:    ctx.BlockTime().Add(-time.Second),
+		VoteResult: types.VoteResult_NO_TALLY,
+	}))
+	s.Require().NoError(k.VoteCountsByGroup.Set(ctx, disputeID, types.StakeholderVoteCounts{
+		Users: types.VoteCounts{Support: userSupport},
+	}))
+	s.Require().NoError(k.Voter.Set(ctx, collections.Join(disputeID, teamAddr.Bytes()), types.Voter{
+		Vote:          types.VoteEnum_VOTE_SUPPORT,
+		VoterPower:    math.NewInt(1),
+		ReporterPower: math.ZeroInt(),
+	}))
 }

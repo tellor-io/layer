@@ -62,7 +62,6 @@ func (s *KeeperTestSuite) mockNoTips(voter sdk.AccAddress, blockNum uint64) {
 // Buckets must end at 0/30/70 without ever hitting ErrVoteCountUnderflow.
 func (s *KeeperTestSuite) TestMsgVote_PeelThenReporterRevote() {
 	require := s.Require()
-	ctx := s.ctx
 	disputeID := uint64(50)
 	blockNum := uint64(10)
 	hashID := []byte("msgvote-peel-revote")
@@ -70,6 +69,7 @@ func (s *KeeperTestSuite) TestMsgVote_PeelThenReporterRevote() {
 	selector := sample.AccAddressBytes()
 
 	s.setupMsgVoteDispute(disputeID, blockNum, hashID)
+	ctx := s.ctx
 
 	s.reporterKeeper.On("Delegation", mock.Anything, reporter).
 		Return(reportertypes.Selection{Reporter: reporter}, nil)
@@ -173,13 +173,13 @@ func (s *KeeperTestSuite) TestSubtractReporterVoteCount_ErrVoteCountUnderflowOnC
 // records ReporterPower=100. A revote must fail closed with ErrVoteCountUnderflow.
 func (s *KeeperTestSuite) TestMsgVote_ReporterRevote_ErrVoteCountUnderflowOnCorruptedState() {
 	require := s.Require()
-	ctx := s.ctx
 	disputeID := uint64(52)
 	blockNum := uint64(10)
 	hashID := []byte("msgvote-corrupt-revote")
 	reporter := sample.AccAddressBytes()
 
 	s.setupMsgVoteDispute(disputeID, blockNum, hashID)
+	ctx := s.ctx
 
 	require.NoError(s.disputeKeeper.VoteCountsByGroup.Set(ctx, disputeID, types.StakeholderVoteCounts{
 		Reporters: types.VoteCounts{Support: 70, Against: 30},
@@ -216,7 +216,6 @@ func (s *KeeperTestSuite) TestMsgVote_ReporterRevote_ErrVoteCountUnderflowOnCorr
 // buckets without touching the new reporter.
 func (s *KeeperTestSuite) TestMsgVote_VoteThenSwitchThenRevote() {
 	require := s.Require()
-	ctx := s.ctx
 	disputeID := uint64(53)
 	blockNum := uint64(10)
 	hashID := []byte("msgvote-switch-revote")
@@ -225,6 +224,7 @@ func (s *KeeperTestSuite) TestMsgVote_VoteThenSwitchThenRevote() {
 	selector := sample.AccAddressBytes()
 
 	s.setupMsgVoteDispute(disputeID, blockNum, hashID)
+	ctx := s.ctx
 	require.NoError(s.disputeKeeper.Disputes.Set(ctx, disputeID, types.Dispute{
 		HashId:        hashID,
 		DisputeId:     disputeID,
@@ -486,7 +486,6 @@ func (s *KeeperTestSuite) TestMsgVote_SwitchedSelectorUnlockPeelsFromEvidenceRep
 // evidence snapshot — peel evidence, leave live untouched.
 func (s *KeeperTestSuite) TestMsgVote_LiveReporterVotedEvidenceSnapshotStillHoldsTokens() {
 	require := s.Require()
-	ctx := s.ctx
 	disputeID := uint64(56)
 	blockNum := uint64(10)
 	hashID := []byte("msgvote-live-voted-evidence")
@@ -495,6 +494,7 @@ func (s *KeeperTestSuite) TestMsgVote_LiveReporterVotedEvidenceSnapshotStillHold
 	selector := sample.AccAddressBytes()
 
 	s.setupMsgVoteDispute(disputeID, blockNum, hashID)
+	ctx := s.ctx
 	require.NoError(s.disputeKeeper.Disputes.Set(ctx, disputeID, types.Dispute{
 		HashId:        hashID,
 		DisputeId:     disputeID,
@@ -656,13 +656,13 @@ func (s *KeeperTestSuite) TestMsgVote_SameChoiceAfterUnlockPeelsStake() {
 // when ReporterPower > 0 (no unlock/peel work remaining).
 func (s *KeeperTestSuite) TestMsgVote_SameChoiceWithCountedStakeStillRejected() {
 	require := s.Require()
-	ctx := s.ctx
 	disputeID := uint64(58)
 	blockNum := uint64(10)
 	hashID := []byte("msgvote-same-choice-blocked")
 	reporter := sample.AccAddressBytes()
 
 	s.setupMsgVoteDispute(disputeID, blockNum, hashID)
+	ctx := s.ctx
 
 	s.reporterKeeper.On("Delegation", mock.Anything, reporter).
 		Return(reportertypes.Selection{Reporter: reporter}, nil)

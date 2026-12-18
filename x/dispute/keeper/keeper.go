@@ -36,7 +36,7 @@ type (
 		Votes                              collections.Map[uint64, types.Vote]                                                           // key: dispute id
 		Voter                              *collections.IndexedMap[collections.Pair[uint64, []byte], types.Voter, types.VotersVoteIndex] // key: dispute id + voter address
 		ReportersWithDelegatorsVotedBefore collections.Map[collections.Pair[[]byte, uint64], math.Int]                                   // key: reporter address + dispute id
-		BlockInfo                          collections.Map[[]byte, types.BlockInfo]                                                      // key: dispute.HashId
+		BlockInfo                          collections.Map[[]byte, types.BlockInfo]                                                      // key: dispute id, or legacy dispute.HashId
 		DisputeFeePayer                    collections.Map[collections.Pair[uint64, []byte], types.PayerInfo]                            // key: dispute id + payer address
 		// dust is extra tokens leftover after truncating decimals, stored as fixed256x12
 		Dust              collections.Item[math.Int]
@@ -80,7 +80,7 @@ func NewKeeper(
 			collections.PairKeyCodec(collections.BytesKey, collections.Uint64Key),
 			sdk.IntValue,
 		),
-		// maps dispute hash to block info, stores total reporting stake and total user tips at the time of dispute start
+		// maps dispute id (legacy: report hash) to total reporting stake and total user tips at that round's open height
 		BlockInfo: collections.NewMap(sb, types.BlockInfoPrefix, "block_info", collections.BytesKey, codec.CollValue[types.BlockInfo](cdc)),
 		// maps dispute id + payer address to payer info, used to track who paid the dispute fee, how much and how (ie from stake or not)
 		DisputeFeePayer: collections.NewMap(sb, types.DisputeFeePayerPrefix, "dispute_fee_payer", collections.PairKeyCodec(collections.Uint64Key, collections.BytesKey), codec.CollValue[types.PayerInfo](cdc)),

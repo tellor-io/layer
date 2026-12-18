@@ -58,6 +58,17 @@ func (s *IntegrationTestSuite) newKeysWithTokens() sdk.AccAddress {
 	return Addr
 }
 
+// enterDisputeVotingPeriod advances past DisputeStartBlock. MsgVote rejects
+// ballots cast on the block a round opens, after EndBlocker writes the snapshot.
+func (s *IntegrationTestSuite) enterDisputeVotingPeriod(disputeId uint64) {
+	s.T().Helper()
+	dispute, err := s.Setup.Disputekeeper.Disputes.Get(s.Setup.Ctx, disputeId)
+	s.NoError(err)
+	if s.Setup.Ctx.BlockHeight() <= int64(dispute.DisputeStartBlock) {
+		s.Setup.Ctx = s.Setup.Ctx.WithBlockHeight(int64(dispute.DisputeStartBlock) + 1)
+	}
+}
+
 func (s *IntegrationTestSuite) unbondingBalance(addr sdk.AccAddress) math.Int {
 	ubds, err := s.Setup.Stakingkeeper.GetAllUnbondingDelegations(s.Setup.Ctx, addr)
 	s.NoError(err)
