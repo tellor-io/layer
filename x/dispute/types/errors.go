@@ -32,4 +32,5 @@ var (
 	ErrDisputeFeeNotPaid           = sdkerrors.Register(ModuleName, 23, "evidence can only be added once the dispute fee is fully paid")
 	ErrContributionBelowMinimum    = sdkerrors.Register(ModuleName, 24, "new round-one payer contribution below minimum")
 	ErrUnclaimedStakeFeeRefund     = sdkerrors.Register(ModuleName, 25, "claim the fee refund from the expired dispute before paying from stake again")
+	ErrVotingNotStarted            = sdkerrors.Register(ModuleName, 26, "voting not started")
 )
