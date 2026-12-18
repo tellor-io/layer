@@ -685,7 +685,7 @@ func (s *KeeperTestSuite) TestTallyVoteLegacyRoundReadsHashSnapshot() {
 	s.Equal(uint64(20), res.Reporters.TotalGroupPower)
 }
 
-func (s *KeeperTestSuite) seedTeamAndUserSupport(ctx sdk.Context, disputeID uint64, userSupport uint64) {
+func (s *KeeperTestSuite) seedTeamAndUserSupport(ctx sdk.Context, disputeID, userSupport uint64) {
 	k := s.disputeKeeper
 	teamAddr, err := k.GetTeamAddress(ctx)
 	s.Require().NoError(err)

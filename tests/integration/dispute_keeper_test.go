@@ -933,6 +933,7 @@ func (s *IntegrationTestSuite) TestDisputeFiveRounds5thRdNewPayer() {
 	_, err = msgServer.ProposeDispute(s.Setup.Ctx, &disputeMsg)
 	s.NoError(err)
 	fmt.Println("RD 2 STARTED")
+	s.ensureDisputeBlockInfo(2)
 	// check on dispute
 	dispute, err = s.Setup.Disputekeeper.Disputes.Get(s.Setup.Ctx, 2)
 	s.NoError(err)
@@ -986,6 +987,7 @@ func (s *IntegrationTestSuite) TestDisputeFiveRounds5thRdNewPayer() {
 	_, err = msgServer.ProposeDispute(s.Setup.Ctx, &disputeMsg)
 	s.NoError(err)
 	fmt.Println("RD 3 STARTED")
+	s.ensureDisputeBlockInfo(3)
 
 	// check on dispute
 	dispute, err = s.Setup.Disputekeeper.Disputes.Get(s.Setup.Ctx, 3)
@@ -1040,6 +1042,7 @@ func (s *IntegrationTestSuite) TestDisputeFiveRounds5thRdNewPayer() {
 	_, err = msgServer.ProposeDispute(s.Setup.Ctx, &disputeMsg)
 	s.NoError(err)
 	fmt.Println("RD 4 STARTED")
+	s.ensureDisputeBlockInfo(4)
 
 	// check on dispute
 	dispute, err = s.Setup.Disputekeeper.Disputes.Get(s.Setup.Ctx, 4)
@@ -1099,6 +1102,7 @@ func (s *IntegrationTestSuite) TestDisputeFiveRounds5thRdNewPayer() {
 	_, err = msgServer.ProposeDispute(s.Setup.Ctx, &disputeMsg)
 	s.NoError(err)
 	fmt.Println("RD 5 STARTED")
+	s.ensureDisputeBlockInfo(5)
 
 	// check on dispute
 	dispute, err = s.Setup.Disputekeeper.Disputes.Get(s.Setup.Ctx, 5)
@@ -1320,6 +1324,7 @@ func (s *IntegrationTestSuite) TestDisputeFiveRounds1Payer() {
 	_, err = msgServer.ProposeDispute(s.Setup.Ctx, &disputeMsg)
 	s.NoError(err)
 	fmt.Println("RD 2 STARTED")
+	s.ensureDisputeBlockInfo(2)
 	// check on dispute
 	dispute, err = s.Setup.Disputekeeper.Disputes.Get(s.Setup.Ctx, 2)
 	s.NoError(err)
@@ -1373,6 +1378,7 @@ func (s *IntegrationTestSuite) TestDisputeFiveRounds1Payer() {
 	_, err = msgServer.ProposeDispute(s.Setup.Ctx, &disputeMsg)
 	s.NoError(err)
 	fmt.Println("RD 3 STARTED")
+	s.ensureDisputeBlockInfo(3)
 
 	// check on dispute
 	dispute, err = s.Setup.Disputekeeper.Disputes.Get(s.Setup.Ctx, 3)
@@ -1427,6 +1433,7 @@ func (s *IntegrationTestSuite) TestDisputeFiveRounds1Payer() {
 	_, err = msgServer.ProposeDispute(s.Setup.Ctx, &disputeMsg)
 	s.NoError(err)
 	fmt.Println("RD 4 STARTED")
+	s.ensureDisputeBlockInfo(4)
 
 	// check on dispute
 	dispute, err = s.Setup.Disputekeeper.Disputes.Get(s.Setup.Ctx, 4)
@@ -1481,6 +1488,7 @@ func (s *IntegrationTestSuite) TestDisputeFiveRounds1Payer() {
 	_, err = msgServer.ProposeDispute(s.Setup.Ctx, &disputeMsg)
 	s.NoError(err)
 	fmt.Println("RD 5 STARTED")
+	s.ensureDisputeBlockInfo(5)
 
 	// check on dispute
 	dispute, err = s.Setup.Disputekeeper.Disputes.Get(s.Setup.Ctx, 5)
@@ -1723,6 +1731,7 @@ func (s *IntegrationTestSuite) TestDisputeFiveRoundsTwoFeePayers() {
 	_, err = msgServer.ProposeDispute(s.Setup.Ctx, &disputeMsg)
 	s.NoError(err)
 	fmt.Println("RD 2 STARTED")
+	s.ensureDisputeBlockInfo(2)
 	// check on dispute
 	dispute, err = s.Setup.Disputekeeper.Disputes.Get(s.Setup.Ctx, 2)
 	s.NoError(err)
@@ -1779,6 +1788,7 @@ func (s *IntegrationTestSuite) TestDisputeFiveRoundsTwoFeePayers() {
 	_, err = msgServer.ProposeDispute(s.Setup.Ctx, &disputeMsg)
 	s.NoError(err)
 	fmt.Println("RD 3 STARTED")
+	s.ensureDisputeBlockInfo(3)
 
 	// check on dispute
 	dispute, err = s.Setup.Disputekeeper.Disputes.Get(s.Setup.Ctx, 3)
@@ -1832,6 +1842,7 @@ func (s *IntegrationTestSuite) TestDisputeFiveRoundsTwoFeePayers() {
 	_, err = msgServer.ProposeDispute(s.Setup.Ctx, &disputeMsg)
 	s.NoError(err)
 	fmt.Println("RD 4 STARTED")
+	s.ensureDisputeBlockInfo(4)
 
 	// check on dispute
 	dispute, err = s.Setup.Disputekeeper.Disputes.Get(s.Setup.Ctx, 4)
@@ -1890,6 +1901,7 @@ func (s *IntegrationTestSuite) TestDisputeFiveRoundsTwoFeePayers() {
 	_, err = msgServer.ProposeDispute(s.Setup.Ctx, &disputeMsg)
 	s.NoError(err)
 	fmt.Println("RD 5 STARTED")
+	s.ensureDisputeBlockInfo(5)
 
 	// check on dispute
 	dispute, err = s.Setup.Disputekeeper.Disputes.Get(s.Setup.Ctx, 5)
