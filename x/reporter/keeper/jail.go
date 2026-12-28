@@ -52,6 +52,13 @@ func (k Keeper) maxSelectorDisputeLockUntil(ctx context.Context, delegator []byt
 	return maxUntil, err
 }
 
+// newSelectionWithDisputeLock builds a fresh selection and restores DisputeLockedUntil
+// from SelectorDisputeLocks. Used when SelectReporter or CreateReporter writes a new row.
+func (k Keeper) newSelectionWithDisputeLock(ctx context.Context, selector sdk.AccAddress, reporter []byte, count uint64) (types.Selection, error) {
+	sel, _, err := k.syncSelectorDisputeLockedUntil(ctx, selector, types.NewSelection(reporter, count))
+	return sel, err
+}
+
 // syncSelectorDisputeLockedUntil recomputes Selection.dispute_locked_until from per-dispute entries.
 func (k Keeper) syncSelectorDisputeLockedUntil(ctx context.Context, delegator sdk.AccAddress, sel types.Selection) (types.Selection, bool, error) {
 	maxUntil, err := k.maxSelectorDisputeLockUntil(ctx, delegator.Bytes())

@@ -139,7 +139,11 @@ func (k msgServer) CreateReporter(goCtx context.Context, msg *types.MsgCreateRep
 	if err := k.Keeper.Reporters.Set(goCtx, addr.Bytes(), types.NewReporter(msg.CommissionRate, msg.MinTokensRequired, msg.Moniker)); err != nil {
 		return nil, err
 	}
-	if err := k.Keeper.Selectors.Set(goCtx, addr.Bytes(), types.NewSelection(addr.Bytes(), uint64(count))); err != nil {
+	selection, err := k.Keeper.newSelectionWithDisputeLock(goCtx, addr, addr.Bytes(), uint64(count))
+	if err != nil {
+		return nil, err
+	}
+	if err := k.Keeper.Selectors.Set(goCtx, addr.Bytes(), selection); err != nil {
 		return nil, err
 	}
 	sdk.UnwrapSDKContext(goCtx).EventManager().EmitEvents(sdk.Events{
@@ -226,7 +230,11 @@ func (k msgServer) SelectReporter(goCtx context.Context, msg *types.MsgSelectRep
 		return nil, fmt.Errorf("reporter's min requirement %s not met by selector. Must stake %s more to select to this reporter", reporter.MinTokensRequired.String(), reporter.MinTokensRequired.Sub(bondedTokens).String())
 	}
 	// set the selector
-	if err := k.Keeper.Selectors.Set(goCtx, selectorAddr.Bytes(), types.NewSelection(reporterAddr.Bytes(), uint64(count))); err != nil {
+	selection, err := k.Keeper.newSelectionWithDisputeLock(goCtx, selectorAddr, reporterAddr.Bytes(), uint64(count))
+	if err != nil {
+		return nil, err
+	}
+	if err := k.Keeper.Selectors.Set(goCtx, selectorAddr.Bytes(), selection); err != nil {
 		return nil, err
 	}
 	sdk.UnwrapSDKContext(goCtx).EventManager().EmitEvents(sdk.Events{
@@ -443,6 +451,15 @@ func (k msgServer) RemoveSelector(goCtx context.Context, msg *types.MsgRemoveSel
 		return nil, err
 	}
 
+	sdkCtx := sdk.UnwrapSDKContext(goCtx)
+	maxCommit, err := k.Keeper.oracleKeeper.GetMaxOpenCommitmentForReporter(goCtx, selector.Reporter)
+	if err != nil {
+		return nil, err
+	}
+	if maxCommit >= uint64(sdkCtx.BlockHeight()) {
+		return nil, errors.New("cannot remove selector while reporter has open query commitments")
+	}
+
 	hasMin, err := k.Keeper.HasMin(goCtx, selectorAddr, reporter.MinTokensRequired)
 	if err != nil {
 		return nil, err
@@ -470,7 +487,9 @@ func (k msgServer) RemoveSelector(goCtx context.Context, msg *types.MsgRemoveSel
 		}
 	}
 
-	// remove selector
+	if err := k.Keeper.recordSelectorRemoval(goCtx, selectorAddr.Bytes(), selector.Reporter); err != nil {
+		return nil, err
+	}
 	if err := k.Keeper.Selectors.Remove(goCtx, selectorAddr); err != nil {
 		return nil, err
 	}
