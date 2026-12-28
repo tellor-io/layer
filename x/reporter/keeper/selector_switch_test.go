@@ -86,6 +86,37 @@ func TestSelectorSwitchHistoryNewestFirstAndReporterAtHeight(t *testing.T) {
 	require.True(t, bytes.Equal(got, r2))
 }
 
+func TestReporterAtHeightAfterRemoval(t *testing.T) {
+	k, ctx := newSwitchTestKeeper(t)
+	selector := sample.AccAddressBytes()
+	reporterA := sample.AccAddressBytes()
+	reporterB := sample.AccAddressBytes()
+	require.NoError(t, k.Selectors.Set(ctx, selector.Bytes(), types.NewSelection(reporterA, 1)))
+
+	ctx = ctx.WithBlockHeight(100)
+	require.NoError(t, k.recordSelectorRemoval(ctx, selector.Bytes(), reporterA.Bytes()))
+	require.NoError(t, k.Selectors.Remove(ctx, selector.Bytes()))
+
+	got, live, err := k.ReporterAtHeight(ctx, selector, 99)
+	require.NoError(t, err)
+	require.False(t, live)
+	require.True(t, bytes.Equal(got, reporterA))
+
+	_, _, err = k.ReporterAtHeight(ctx, selector, 100)
+	require.ErrorIs(t, err, collections.ErrNotFound)
+
+	require.NoError(t, k.Selectors.Set(ctx, selector.Bytes(), types.NewSelection(reporterB, 1)))
+	got, live, err = k.ReporterAtHeight(ctx, selector, 99)
+	require.NoError(t, err)
+	require.False(t, live)
+	require.True(t, bytes.Equal(got, reporterA))
+
+	got, live, err = k.ReporterAtHeight(ctx, selector, 100)
+	require.NoError(t, err)
+	require.True(t, live)
+	require.True(t, bytes.Equal(got, reporterB))
+}
+
 func TestReporterSelfDemotedUsesCompletedSelfSwitch(t *testing.T) {
 	k, ctx := newSwitchTestKeeper(t)
 	reporter := sample.AccAddressBytes()

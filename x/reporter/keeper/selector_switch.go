@@ -30,6 +30,24 @@ func (k Keeper) setSelectorSwitchHistory(ctx context.Context, selector []byte, h
 	return k.SelectorReporterSwitches.Set(ctx, selector, history)
 }
 
+// recordSelectorRemoval prepends a completed switch at the current height so
+// ReporterAtHeight keeps pre-removal heights on originalReporter after the
+// selection row is deleted and later recreated.
+func (k Keeper) recordSelectorRemoval(ctx context.Context, selector, originalReporter []byte) error {
+	history, err := k.selectorSwitchHistory(ctx, selector)
+	if err != nil {
+		return err
+	}
+	height := uint64(sdk.UnwrapSDKContext(ctx).BlockHeight())
+	entry := types.SelectorReporterSwitch{
+		OriginalReporter: append([]byte(nil), originalReporter...),
+		BeganHeight:      height,
+		CompletedHeight:  height,
+	}
+	history.Switches = append([]types.SelectorReporterSwitch{entry}, history.Switches...)
+	return k.setSelectorSwitchHistory(ctx, selector, history)
+}
+
 // recordSelectorSwitchBegan prepends an open switch. Selection stays on originalReporter
 // until finalization. Replacing the pending target does not call this again.
 // A row that already has CancelledHeight set is not the open switch, so the next

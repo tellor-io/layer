@@ -526,6 +526,7 @@ func TestSwitchReporterRejectsSelfSwitchAfterSelectingAndCreatingReporter(t *tes
 
 func TestRemoveSelector(t *testing.T) {
 	k, sk, _, _, _, ms, ctx := setupMsgServer(t)
+	ctx = ctx.WithBlockHeight(1)
 	reporter, selector := sample.AccAddressBytes(), sample.AccAddressBytes()
 	require.NoError(t, k.Reporters.Set(ctx, reporter, types.NewReporter(types.DefaultMinCommissionRate, types.DefaultMinLoya, "moniker")))
 	require.NoError(t, k.Selectors.Set(ctx, selector, types.NewSelection(reporter, 1)))
@@ -564,7 +565,7 @@ func TestRemoveSelector(t *testing.T) {
 	_, err = k.Selectors.Get(ctx, selector)
 	require.NoError(t, err)
 
-	ctx = ctx.WithBlockHeight(1)
+	ctx = ctx.WithBlockHeight(2)
 	// selector does not meet min requirement, however reporter is not capped
 	sk.On("IterateDelegatorDelegations", ctx, selector, mock.Anything).Return(nil)
 	_, err = ms.RemoveSelector(ctx, &types.MsgRemoveSelector{SelectorAddress: selector.String(), AnyAddress: reporter.String()})
@@ -576,6 +577,13 @@ func TestRemoveSelector(t *testing.T) {
 
 	_, err = k.Selectors.Get(ctx, selector)
 	require.ErrorIs(t, err, collections.ErrNotFound)
+
+	latest, ok, err := k.LatestSelectorSwitch(ctx, selector)
+	require.NoError(t, err)
+	require.True(t, ok)
+	require.Equal(t, reporter.Bytes(), latest.OriginalReporter)
+	require.Equal(t, uint64(2), latest.BeganHeight)
+	require.Equal(t, uint64(2), latest.CompletedHeight)
 }
 
 func TestRemoveSelectorRejectsPendingSwitch(t *testing.T) {
@@ -703,6 +711,117 @@ func TestRemoveSelectorFinalizesPendingSwitchWhenUnlockReached(t *testing.T) {
 	hasPending, err = k.OutgoingPendingSwitches.Has(ctx, outPK)
 	require.NoError(t, err)
 	require.False(t, hasPending)
+}
+
+func TestRemoveSelectorKeepsDisputeLock(t *testing.T) {
+	k, sk, _, _, _, ms, ctx := setupMsgServer(t)
+	now := time.Now()
+	ctx = ctx.WithBlockTime(now).WithBlockHeight(10)
+	reporter, nextReporter, selector := sample.AccAddressBytes(), sample.AccAddressBytes(), sample.AccAddressBytes()
+	require.NoError(t, k.Reporters.Set(ctx, reporter, types.NewReporter(types.DefaultMinCommissionRate, types.DefaultMinLoya, "moniker")))
+	require.NoError(t, k.Reporters.Set(ctx, nextReporter, types.NewReporter(types.DefaultMinCommissionRate, types.DefaultMinLoya, "next")))
+	require.NoError(t, k.Params.Set(ctx, types.Params{MaxSelectors: 0}))
+
+	until := now.Add(time.Hour).Truncate(time.Second)
+	sel := types.NewSelection(reporter, 1)
+	sel.DisputeLockedUntil = until
+	require.NoError(t, k.Selectors.Set(ctx, selector, sel))
+	require.NoError(t, k.SelectorDisputeLocks.Set(ctx, collections.Join(selector.Bytes(), []byte("dispute")), until.Unix()))
+	sk.On("IterateDelegatorDelegations", ctx, selector, mock.Anything).Return(nil)
+
+	_, err := ms.RemoveSelector(ctx, &types.MsgRemoveSelector{SelectorAddress: selector.String(), AnyAddress: reporter.String()})
+	require.NoError(t, err)
+	_, err = k.Selectors.Get(ctx, selector)
+	require.ErrorIs(t, err, collections.ErrNotFound)
+	gotUntil, err := k.SelectorDisputeLocks.Get(ctx, collections.Join(selector.Bytes(), []byte("dispute")))
+	require.NoError(t, err)
+	require.Equal(t, until.Unix(), gotUntil)
+
+	require.NoError(t, k.Params.Set(ctx, types.Params{MaxSelectors: 10}))
+	ctx = ctx.WithBlockHeight(11)
+	mockBondedDelegations(sk, ctx, selector)
+	_, err = ms.SelectReporter(ctx, &types.MsgSelectReporter{SelectorAddress: selector.String(), ReporterAddress: nextReporter.String()})
+	require.NoError(t, err)
+	rejoined, err := k.Selectors.Get(ctx, selector)
+	require.NoError(t, err)
+	require.True(t, rejoined.DisputeLockedUntil.Equal(until))
+	require.True(t, types.SelectorStakeLocked(rejoined, now))
+}
+
+func TestRemoveSelectorRejectsOpenCommitment(t *testing.T) {
+	k, sk, _, _, _, ctx, _ := setupKeeper(t)
+	ok := new(mocks.OracleKeeper)
+	ok.On("GetMaxOpenCommitmentForReporter", mock.Anything, mock.Anything).Return(uint64(10), nil)
+	k.SetOracleKeeper(ok)
+	ms := keeper.NewMsgServerImpl(k)
+
+	ctx = ctx.WithBlockHeight(10)
+	reporter, selector := sample.AccAddressBytes(), sample.AccAddressBytes()
+	require.NoError(t, k.Reporters.Set(ctx, reporter, types.NewReporter(types.DefaultMinCommissionRate, types.DefaultMinLoya, "moniker")))
+	require.NoError(t, k.Selectors.Set(ctx, selector, types.NewSelection(reporter, 1)))
+	require.NoError(t, k.Params.Set(ctx, types.Params{MaxSelectors: 0}))
+
+	_, err := ms.RemoveSelector(ctx, &types.MsgRemoveSelector{SelectorAddress: selector.String(), AnyAddress: reporter.String()})
+	require.ErrorContains(t, err, "cannot remove selector while reporter has open query commitments")
+	_, err = k.Selectors.Get(ctx, selector)
+	require.NoError(t, err)
+
+	ok = new(mocks.OracleKeeper)
+	ok.On("GetMaxOpenCommitmentForReporter", mock.Anything, mock.Anything).Return(uint64(9), nil)
+	k.SetOracleKeeper(ok)
+	ms = keeper.NewMsgServerImpl(k)
+	sk.On("IterateDelegatorDelegations", ctx, selector, mock.Anything).Return(nil)
+	_, err = ms.RemoveSelector(ctx, &types.MsgRemoveSelector{SelectorAddress: selector.String(), AnyAddress: reporter.String()})
+	require.NoError(t, err)
+}
+
+func TestSelectReporterRestoresDisputeLock(t *testing.T) {
+	k, sk, _, _, _, ms, ctx := setupMsgServer(t)
+	ctx = ctx.WithBlockHeight(1).WithBlockTime(time.Now())
+	selector, reporter := sample.AccAddressBytes(), sample.AccAddressBytes()
+	require.NoError(t, k.Reporters.Set(ctx, reporter, types.NewReporter(types.DefaultMinCommissionRate, types.DefaultMinLoya, "moniker")))
+	until := ctx.BlockTime().Add(time.Hour).Truncate(time.Second)
+	require.NoError(t, k.SelectorDisputeLocks.Set(ctx, collections.Join(selector.Bytes(), []byte("dispute")), until.Unix()))
+	mockBondedDelegations(sk, ctx, selector)
+
+	_, err := ms.SelectReporter(ctx, &types.MsgSelectReporter{SelectorAddress: selector.String(), ReporterAddress: reporter.String()})
+	require.NoError(t, err)
+	sel, err := k.Selectors.Get(ctx, selector)
+	require.NoError(t, err)
+	require.True(t, sel.DisputeLockedUntil.Equal(until))
+}
+
+func TestCreateReporterRestoresDisputeLock(t *testing.T) {
+	k, sk, _, _, _, ms, ctx := setupMsgServer(t)
+	ctx = ctx.WithBlockHeight(1).WithBlockTime(time.Now())
+	addr := sample.AccAddressBytes()
+	until := ctx.BlockTime().Add(time.Hour).Truncate(time.Second)
+	require.NoError(t, k.SelectorDisputeLocks.Set(ctx, collections.Join(addr.Bytes(), []byte("dispute")), until.Unix()))
+	mockBondedDelegations(sk, ctx, addr)
+
+	_, err := ms.CreateReporter(ctx, &types.MsgCreateReporter{ReporterAddress: addr.String(), CommissionRate: types.DefaultMinCommissionRate, MinTokensRequired: types.DefaultMinLoya, Moniker: "moniker"})
+	require.NoError(t, err)
+	sel, err := k.Selectors.Get(ctx, addr)
+	require.NoError(t, err)
+	require.True(t, sel.DisputeLockedUntil.Equal(until))
+}
+
+func mockBondedDelegations(sk *mocks.StakingKeeper, ctx sdk.Context, selector sdk.AccAddress) {
+	sk.On("IterateDelegatorDelegations", ctx, selector, mock.AnythingOfType("func(types.Delegation) bool")).Return(nil).Run(func(args mock.Arguments) {
+		fn := args.Get(2).(func(stakingtypes.Delegation) bool)
+		delegation := stakingtypes.Delegation{
+			DelegatorAddress: selector.String(),
+			ValidatorAddress: sdk.ValAddress(selector).String(),
+			Shares:           math.LegacyNewDec(1000),
+		}
+		sk.On("GetValidator", ctx, sdk.ValAddress(selector)).Return(stakingtypes.Validator{
+			OperatorAddress: sdk.ValAddress(selector).String(),
+			Status:          stakingtypes.Bonded,
+			Tokens:          math.NewInt(1_000_000),
+			DelegatorShares: math.LegacyNewDec(1_000),
+		}, nil)
+		fn(delegation)
+	})
 }
 
 func TestUnjailReporter(t *testing.T) {
@@ -947,6 +1066,7 @@ func BenchmarkRemoveSelector(b *testing.B) {
 	k, sk, _, _, _, ms, ctx := setupMsgServer(b)
 	reporter, selector := sample.AccAddressBytes(), sample.AccAddressBytes()
 
+	ctx = ctx.WithBlockHeight(1)
 	require.NoError(b, k.Reporters.Set(ctx, reporter, types.NewReporter(types.DefaultMinCommissionRate, types.DefaultMinLoya, "moniker")))
 	require.NoError(b, k.Selectors.Set(ctx, selector, types.NewSelection(reporter, 1)))
 	require.NoError(b, k.Params.Set(ctx, types.Params{MaxSelectors: 0}))
