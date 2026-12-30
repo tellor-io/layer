@@ -1188,6 +1188,16 @@ func (s *IntegrationTestSuite) TestOpenDisputePrecision() {
 		MetaId:          report.MicroReports[0].MetaId,
 	}
 	s.Setup.OpenDispute(ctx, annaAccAddr, disputeReport, disputetypes.Warning, disputeFeeTotal, true)
+	openIDs, err := s.Setup.Disputekeeper.GetOpenDisputes(ctx)
+	require.NoError(err)
+	require.Equal(1, len(openIDs))
+	opened, err := s.Setup.Disputekeeper.Disputes.Get(ctx, openIDs[0])
+	require.NoError(err)
+	// A from-bond fill that unbonds short by rounding rewrites the quote to the
+	// coins collected and starts voting, so this precision path needs no filler.
+	require.Equal(disputetypes.Voting, opened.DisputeStatus)
+	require.Equal(opened.FeeTotal, opened.SlashAmount)
+	require.True(opened.FeeTotal.LTE(disputeFeeTotal))
 
 	_, err = s.Setup.App.EndBlocker(ctx)
 	require.NoError(err)
@@ -1210,18 +1220,17 @@ func (s *IntegrationTestSuite) TestOpenDisputePrecision() {
 
 	require.Equal(dispute.DisputeStatus, disputetypes.Voting)
 	require.Equal(dispute.DisputeCategory, disputetypes.Warning)
-	require.Equal(dispute.FeeTotal, disputeFeeTotal)
-	// disputeFee should be 95% of fee total, 5% is burned
-	disputeFee := disputeFeeTotal.Mul(math.NewInt(95)).Quo(math.NewInt(100))
-	require.Equal(dispute.DisputeFee, disputeFeeTotal)
-	disputeFeeBurn := disputeFeeTotal.Sub(disputeFee)
+	require.True(dispute.FeeTotal.LTE(disputeFeeTotal))
+	require.Equal(dispute.FeeTotal, dispute.SlashAmount)
+	require.Equal(dispute.DisputeFee, dispute.FeeTotal)
+	disputeFeeBurn := math.LegacyNewDecFromInt(dispute.FeeTotal).Quo(math.LegacyNewDec(20)).TruncateInt()
 	require.Equal(dispute.BurnAmount, disputeFeeBurn)
 	require.Equal(dispute.BlockNumber, uint64(7))
 	// dispute ends in 3 days if fully paid
 	require.Equal(dispute.DisputeEndTime, disputeStartTime.Add(3*time.Hour*24))
 	require.Equal(dispute.DisputeStartTime, disputeStartTime)
 	require.Equal(dispute.DisputeRound, uint64(1))
-	require.Equal(dispute.SlashAmount, disputeFeeTotal)
+	require.Equal(dispute.SlashAmount, dispute.FeeTotal)
 	microReport := oracletypes.MicroReport{
 		Reporter:        report.MicroReports[0].Reporter,
 		Power:           report.MicroReports[0].Power,

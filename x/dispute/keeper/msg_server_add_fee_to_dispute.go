@@ -110,8 +110,11 @@ func (k msgServer) AddFeeToDispute(goCtx context.Context,
 	}
 
 	dispute.FeeTotal = dispute.FeeTotal.Add(paid)
+	// After the existing cap, an offer equal to the remaining quote is a fill.
+	fromBondFillAttempt := msg.PayFromBond && offer.Amount.Equal(remaining)
+	k.Keeper.rewriteRoundOneFeeToCollectedFill(ctx, &dispute, fromBondFillAttempt)
 	if dispute.FeeTotal.Equal(dispute.SlashAmount) {
-		if err := k.Keeper.SlashAndJailReporter(ctx, dispute.InitialEvidence, dispute.DisputeCategory, dispute.HashId); err != nil {
+		if err := k.Keeper.SlashAndJailReporter(ctx, dispute.InitialEvidence, dispute.DisputeCategory, dispute.SlashAmount, dispute.HashId); err != nil {
 			return nil, err
 		}
 		if err := k.Keeper.adjustDisputeFeeToCollectedSlash(ctx, &dispute); err != nil {
@@ -144,18 +147,23 @@ func (k Keeper) payRoundOneContribution(ctx sdk.Context, payer sdk.AccAddress, o
 	if offer.Amount.LT(minimum) {
 		return math.Int{}, types.ErrContributionBelowMinimum.Wrapf("offered %s loya, need %s", offer.Amount, minimum)
 	}
-	if !fromBond || dispute.MaxRoundOnePayers == 0 {
-		return offer.Amount, k.PayDisputeFee(ctx, payer, offer, fromBond, dispute.HashId, true)
-	}
-	paid, err := k.reporterKeeper.FeeFromReporterStakeActual(ctx, payer, offer.Amount, dispute.HashId, true)
+	paid, err := k.collectDisputeFee(ctx, payer, offer, fromBond, dispute.HashId, true)
 	if err != nil {
 		return math.Int{}, err
 	}
-	if paid.IsNil() || !paid.IsPositive() || paid.GT(offer.Amount) {
-		return math.Int{}, fmt.Errorf("bonded contribution must collect between 1 and %s loya", offer.Amount)
-	}
-	if paid.LT(minimum) {
-		return math.Int{}, types.ErrContributionBelowMinimum.Wrapf("collected %s loya, need %s", paid, minimum)
+	if fromBond {
+		// After the existing cap, an offer equal to the remaining quote is a fill.
+		remaining := dispute.SlashAmount.Sub(dispute.FeeTotal)
+		fromBondFillAttempt := offer.Amount.Equal(remaining)
+		if fromBondFillAttempt {
+			// A fill that passed the stake check may finish even if rounding
+			// collected less than remaining. Collecting nothing still fails.
+			if paid.IsNil() || !paid.IsPositive() {
+				return math.Int{}, types.ErrContributionBelowMinimum.Wrapf("collected %s loya, need a positive amount", paid)
+			}
+		} else if paid.LT(minimum) {
+			return math.Int{}, types.ErrContributionBelowMinimum.Wrapf("collected %s loya, need %s", paid, minimum)
+		}
 	}
 	return paid, nil
 }

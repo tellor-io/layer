@@ -156,6 +156,83 @@ func (s *KeeperTestSuite) TestSetNewDispute() types.MsgProposeDispute {
 	return disputeMsg
 }
 
+func (s *KeeperTestSuite) TestSetNewDisputeFromBondShortPartialStaysInPrevote() {
+	s.ctx = s.ctx.WithBlockTime(time.Now())
+	rep := report(s.ctx)
+	creator := sample.AccAddressBytes()
+	quote, err := s.disputeKeeper.GetDisputeFee(s.ctx, rep, types.Warning)
+	s.NoError(err)
+	fee := sdk.NewCoin("loya", math.NewInt(1000))
+	s.True(fee.Amount.LT(quote))
+	collected := math.NewInt(999)
+	disputeMsg := types.MsgProposeDispute{
+		Creator:          creator.String(),
+		DisputedReporter: rep.Reporter,
+		ReportMetaId:     rep.MetaId,
+		ReportQueryId:    hex.EncodeToString(rep.QueryId),
+		DisputeCategory:  types.Warning,
+		Fee:              fee,
+		PayFromBond:      true,
+	}
+
+	s.reporterKeeper.On("FeeFromReporterStakeActual", s.ctx, creator, fee.Amount, mock.Anything, true).Return(collected, nil)
+	s.NoError(s.disputeKeeper.SetNewDispute(s.ctx, creator, disputeMsg, &rep))
+
+	dispute, err := s.disputeKeeper.Disputes.Get(s.ctx, 1)
+	s.NoError(err)
+	s.Equal(collected, dispute.FeeTotal)
+	s.Equal(quote, dispute.SlashAmount)
+	s.Equal(quote, dispute.DisputeFee)
+	s.Equal(types.Prevote, dispute.DisputeStatus)
+	info, err := s.disputeKeeper.DisputeFeePayer.Get(s.ctx, collections.Join(uint64(1), creator.Bytes()))
+	s.NoError(err)
+	s.Equal(collected, info.Amount)
+	s.True(info.FromBond)
+	s.reporterKeeper.AssertNotCalled(s.T(), "FeefromReporterStake", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything)
+	s.reporterKeeper.AssertNotCalled(s.T(), "JailReporter", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything)
+}
+
+func (s *KeeperTestSuite) TestSetNewDisputeFromBondShortFillRewritesAndStartsVoting() {
+	s.ctx = s.ctx.WithBlockTime(time.Now())
+	rep := report(s.ctx)
+	creator := sample.AccAddressBytes()
+	quote, err := s.disputeKeeper.GetDisputeFee(s.ctx, rep, types.Warning)
+	s.NoError(err)
+	fee := sdk.NewCoin("loya", quote)
+	collected := quote.SubRaw(1)
+	burn := math.LegacyNewDecFromInt(collected).Quo(math.LegacyNewDec(20)).TruncateInt()
+	disputeMsg := types.MsgProposeDispute{
+		Creator:          creator.String(),
+		DisputedReporter: rep.Reporter,
+		ReportMetaId:     rep.MetaId,
+		ReportQueryId:    hex.EncodeToString(rep.QueryId),
+		DisputeCategory:  types.Warning,
+		Fee:              fee,
+		PayFromBond:      true,
+	}
+
+	reporterAcc := sdk.MustAccAddressFromBech32(rep.Reporter)
+	s.reporterKeeper.On("FeeFromReporterStakeActual", s.ctx, creator, fee.Amount, mock.Anything, true).Return(collected, nil)
+	s.oracleKeeper.On("FlagAggregateReport", s.ctx, rep).Return(nil)
+	s.reporterKeeper.On("EscrowReporterStake", s.ctx, reporterAcc, rep.Power, rep.BlockNumber, collected, keeper.StakeSnapshotOf(rep), mock.Anything).Return(nil)
+	s.reporterKeeper.On("JailReporter", s.ctx, reporterAcc, uint64(0), rep.BlockNumber, keeper.StakeSnapshotOf(rep), mock.Anything).Return(nil)
+	s.reporterKeeper.On("DisputedDelegationTotal", s.ctx, mock.Anything).Return(collected, nil)
+	s.NoError(s.disputeKeeper.SetNewDispute(s.ctx, creator, disputeMsg, &rep))
+
+	dispute, err := s.disputeKeeper.Disputes.Get(s.ctx, 1)
+	s.NoError(err)
+	s.Equal(collected, dispute.FeeTotal)
+	s.Equal(collected, dispute.SlashAmount)
+	s.Equal(collected, dispute.DisputeFee)
+	s.Equal(burn, dispute.BurnAmount)
+	s.Equal(types.Voting, dispute.DisputeStatus)
+	info, err := s.disputeKeeper.DisputeFeePayer.Get(s.ctx, collections.Join(uint64(1), creator.Bytes()))
+	s.NoError(err)
+	s.Equal(collected, info.Amount)
+	s.True(info.FromBond)
+	s.reporterKeeper.AssertCalled(s.T(), "JailReporter", s.ctx, reporterAcc, uint64(0), rep.BlockNumber, keeper.StakeSnapshotOf(rep), mock.Anything)
+}
+
 // TestSetNewDisputeSlashShortfallDiscardsCache runs a fully funded dispute on a
 // cache. Escrow collects nothing and returns ErrReporterSlashShortfall. The
 // cache is dropped, and the parent store keeps neither the dispute nor the fee
@@ -211,10 +288,26 @@ func (s *KeeperTestSuite) TestSlashAndJailReporter() {
 	dispute := s.dispute(s.ctx)
 	reporterAcc := sdk.MustAccAddressFromBech32(report.Reporter)
 	backing := reportertypes.StakeSnapshotRef{Block: 1, Version: 9}
-	s.reporterKeeper.On("EscrowReporterStake", s.ctx, reporterAcc, report.Power, uint64(1), math.NewInt(10000), backing, dispute.HashId).Return(nil)
+	s.reporterKeeper.On("EscrowReporterStake", s.ctx, reporterAcc, report.Power, uint64(1), dispute.SlashAmount, backing, dispute.HashId).Return(nil)
 	s.reporterKeeper.On("JailReporter", s.ctx, reporterAcc, uint64(0), report.BlockNumber, backing, dispute.HashId).Return(nil)
 	s.oracleKeeper.On("FlagAggregateReport", s.ctx, report).Return(nil)
-	s.NoError(s.disputeKeeper.SlashAndJailReporter(s.ctx, report, dispute.DisputeCategory, dispute.HashId))
+	s.NoError(s.disputeKeeper.SlashAndJailReporter(s.ctx, report, dispute.DisputeCategory, dispute.SlashAmount, dispute.HashId))
+}
+
+func (s *KeeperTestSuite) TestSlashAndJailReporterEscrowsSlashAmount() {
+	s.ctx = s.ctx.WithBlockTime(time.Unix(1696516597, 0))
+	report := report(s.ctx)
+	report.StakeSnapshotBlock, report.StakeSnapshotVersion = 1, 9
+	dispute := s.dispute(s.ctx)
+	dispute.DisputeCategory = types.Minor
+	// A rewritten quote is below the Minor category slash of 50,000 loya.
+	dispute.SlashAmount = math.NewInt(49_997)
+	reporterAcc := sdk.MustAccAddressFromBech32(report.Reporter)
+	backing := reportertypes.StakeSnapshotRef{Block: 1, Version: 9}
+	s.reporterKeeper.On("EscrowReporterStake", s.ctx, reporterAcc, report.Power, uint64(1), dispute.SlashAmount, backing, dispute.HashId).Return(nil)
+	s.reporterKeeper.On("JailReporter", s.ctx, reporterAcc, uint64(600), report.BlockNumber, backing, dispute.HashId).Return(nil)
+	s.oracleKeeper.On("FlagAggregateReport", s.ctx, report).Return(nil)
+	s.NoError(s.disputeKeeper.SlashAndJailReporter(s.ctx, report, dispute.DisputeCategory, dispute.SlashAmount, dispute.HashId))
 }
 
 func (s *KeeperTestSuite) TestJailReporter() {
@@ -340,6 +433,31 @@ func (s *KeeperTestSuite) TestAddDisputeRound() {
 	s.NoError(err)
 	s.Equal(math.NewInt(1), blockInfo.TotalReporterPower)
 	s.Equal(math.NewInt(1), blockInfo.TotalUserTips)
+}
+
+func (s *KeeperTestSuite) TestAddDisputeRoundFromBondRecordsCollectedAmount() {
+	msg := s.TestSetNewDispute()
+	sender := sdk.MustAccAddressFromBech32(msg.Creator)
+	dispute, err := s.disputeKeeper.Disputes.Get(s.ctx, 1)
+	s.NoError(err)
+
+	dispute.DisputeStatus = types.Unresolved
+	s.NoError(s.disputeKeeper.Disputes.Set(s.ctx, dispute.DisputeId, dispute))
+
+	roundFee := math.NewInt(1000)
+	collected := math.NewInt(999)
+	msg.PayFromBond = true
+	s.reporterKeeper.On("FeeFromReporterStakeActual", s.ctx, sender, roundFee, dispute.HashId, false).Return(collected, nil)
+	s.reporterKeeper.On("TotalReporterPower", s.ctx).Return(math.NewInt(1), nil)
+	s.oracleKeeper.On("GetTotalTips", s.ctx).Return(math.NewInt(1), nil)
+	s.NoError(s.disputeKeeper.AddDisputeRound(s.ctx, sender, dispute, msg))
+
+	round, err := s.disputeKeeper.Disputes.Get(s.ctx, 2)
+	s.NoError(err)
+	s.Equal(dispute.BurnAmount.Add(collected), round.BurnAmount)
+	s.Equal(dispute.FeeTotal.Add(collected), round.FeeTotal)
+	s.Equal(types.Voting, round.DisputeStatus)
+	s.reporterKeeper.AssertNotCalled(s.T(), "FeefromReporterStake", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything)
 }
 
 func (s *KeeperTestSuite) TestSetBlockInfo() {

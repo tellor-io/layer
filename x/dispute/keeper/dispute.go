@@ -131,6 +131,11 @@ func (k Keeper) SetNewDispute(ctx sdk.Context, sender sdk.AccAddress, msg types.
 	disputeFeeDec := math.LegacyNewDecFromInt(disputeFee)
 	fivePercentDec := disputeFeeDec.Mul(math.LegacyNewDec(1)).Quo(math.LegacyNewDec(20))
 	fivePercent := fivePercentDec.TruncateInt()
+	// Collect first so FeeTotal and the opening payer record the coins that arrived.
+	paid, err := k.collectDisputeFee(ctx, sender, msg.Fee, msg.PayFromBond, hashId[:], true)
+	if err != nil {
+		return err
+	}
 	dispute := types.Dispute{
 		MaxRoundOnePayers: params.MaxRoundOnePayers,
 		HashId:            hashId[:],
@@ -146,25 +151,25 @@ func (k Keeper) SetNewDispute(ctx sdk.Context, sender sdk.AccAddress, msg types.
 		BurnAmount:      fivePercent,
 		DisputeFee:      disputeFee,
 		InitialEvidence: *report,
-		FeeTotal:        msg.Fee.Amount,
+		FeeTotal:        paid,
 		PrevDisputeIds:  []uint64{disputeId},
 		Open:            true,
 		BlockNumber:     uint64(ctx.BlockHeight()),
 	}
 	if err := k.DisputeFeePayer.Set(ctx, collections.Join(dispute.DisputeId, sender.Bytes()), types.PayerInfo{
-		Amount:   msg.Fee.Amount,
+		Amount:   paid,
 		FromBond: msg.PayFromBond,
 	}); err != nil {
 		return err
 	}
-	// Pay the dispute fee
-	if err := k.PayDisputeFee(ctx, sender, msg.Fee, msg.PayFromBond, dispute.HashId, true); err != nil {
-		return err
-	}
+
+	// After the existing cap, a requested fee equal to the category quote is a fill.
+	fromBondFillAttempt := msg.PayFromBond && msg.Fee.Amount.Equal(disputeFee)
+	k.rewriteRoundOneFeeToCollectedFill(ctx, &dispute, fromBondFillAttempt)
 
 	// if the paid fee is equal to the slash amount, then slash validator and jail
 	if dispute.FeeTotal.Equal(dispute.SlashAmount) {
-		if err := k.SlashAndJailReporter(ctx, dispute.InitialEvidence, dispute.DisputeCategory, dispute.HashId); err != nil {
+		if err := k.SlashAndJailReporter(ctx, dispute.InitialEvidence, dispute.DisputeCategory, dispute.SlashAmount, dispute.HashId); err != nil {
 			return err
 		}
 		if err := k.adjustDisputeFeeToCollectedSlash(ctx, &dispute); err != nil {
@@ -185,7 +190,7 @@ func (k Keeper) SetNewDispute(ctx sdk.Context, sender sdk.AccAddress, msg types.
 			sdk.NewAttribute("reporter", msg.DisputedReporter),
 			sdk.NewAttribute("dispute_category", msg.DisputeCategory.String()),
 			sdk.NewAttribute("total_fee", dispute.DisputeFee.String()),
-			sdk.NewAttribute("fee_paid", msg.Fee.Amount.String()),
+			sdk.NewAttribute("fee_paid", paid.String()),
 			sdk.NewAttribute("pay_from_bond", strconv.FormatBool(msg.PayFromBond)),
 			sdk.NewAttribute("dispute_id", strconv.FormatUint(disputeId, 10)),
 			sdk.NewAttribute("value", report.Value),
@@ -198,8 +203,9 @@ func (k Keeper) SetNewDispute(ctx sdk.Context, sender sdk.AccAddress, msg types.
 	return k.Disputes.Set(ctx, dispute.DisputeId, dispute)
 }
 
-// Slash and jail reporter
-func (k Keeper) SlashAndJailReporter(ctx sdk.Context, report oracletypes.MicroReport, category types.DisputeCategory, hashId []byte) error {
+// Slash and jail reporter. slashAmount is the dispute's SlashAmount in loya,
+// the same unit EscrowReporterStake expects. Jail duration stays category-based.
+func (k Keeper) SlashAndJailReporter(ctx sdk.Context, report oracletypes.MicroReport, category types.DisputeCategory, slashAmount math.Int, hashId []byte) error {
 	// flag aggregate report if necessary
 	err := k.oracleKeeper.FlagAggregateReport(ctx, report)
 	if err != nil {
@@ -207,17 +213,11 @@ func (k Keeper) SlashAndJailReporter(ctx sdk.Context, report oracletypes.MicroRe
 	}
 	reporterAddr := sdk.MustAccAddressFromBech32(report.Reporter)
 
-	slashPercentageFixed6, jailDuration, err := GetSlashPercentageAndJailDuration(category)
+	_, jailDuration, err := GetSlashPercentageAndJailDuration(category)
 	if err != nil {
 		return err
 	}
-	reportPowerFixed6 := math.NewInt(int64(report.Power)).Mul(layertypes.PowerReduction)
-	powerReductionDec := math.LegacyNewDecFromInt(layertypes.PowerReduction)
-	reportPowerFixed6Dec := math.LegacyNewDecFromInt(reportPowerFixed6)
-	slashPercentageFixed6Dec := math.LegacyNewDecFromInt(slashPercentageFixed6)
-	slashAmountFixed6Dec := reportPowerFixed6Dec.Mul(slashPercentageFixed6Dec).Quo(powerReductionDec)
-	slashAmountFixed6 := slashAmountFixed6Dec.TruncateInt()
-	err = k.reporterKeeper.EscrowReporterStake(ctx, reporterAddr, report.Power, report.BlockNumber, slashAmountFixed6, StakeSnapshotOf(report), hashId)
+	err = k.reporterKeeper.EscrowReporterStake(ctx, reporterAddr, report.Power, report.BlockNumber, slashAmount, StakeSnapshotOf(report), hashId)
 	if err != nil {
 		return err
 	}
@@ -309,9 +309,11 @@ func (k Keeper) AddDisputeRound(ctx sdk.Context, sender sdk.AccAddress, dispute 
 		msg.Fee.Amount = roundFee
 	}
 
-	// Pay the dispute fee. Later-round fees are fully consumed (never refunded), so they
-	// must not be tracked as refundable first-round stake.
-	if err := k.PayDisputeFee(ctx, sender, msg.Fee, msg.PayFromBond, dispute.HashId, false); err != nil {
+	// Collect the later-round fee. These coins are fully consumed (never refunded), so they
+	// must not be tracked as refundable first-round stake. A from-bond unbond can arrive
+	// short; the round still opens and records the coins received.
+	paid, err := k.collectDisputeFee(ctx, sender, msg.Fee, msg.PayFromBond, dispute.HashId, false)
+	if err != nil {
 		return err
 	}
 
@@ -320,9 +322,9 @@ func (k Keeper) AddDisputeRound(ctx sdk.Context, sender sdk.AccAddress, dispute 
 	}
 
 	prevDisputeId := dispute.DisputeId
-	dispute.BurnAmount = dispute.BurnAmount.Add(roundFee)
+	dispute.BurnAmount = dispute.BurnAmount.Add(paid)
 	// FeeTotal is informationl only, tracks total fees paid across rounds.
-	dispute.FeeTotal = dispute.FeeTotal.Add(msg.Fee.Amount)
+	dispute.FeeTotal = dispute.FeeTotal.Add(paid)
 	disputeId := k.NextDisputeId(ctx)
 	dispute.DisputeId = disputeId
 	dispute.DisputeStatus = types.Voting // starting voting immediately
@@ -333,7 +335,7 @@ func (k Keeper) AddDisputeRound(ctx sdk.Context, sender sdk.AccAddress, dispute 
 	dispute.DisputeRound++
 	dispute.PrevDisputeIds = append(dispute.PrevDisputeIds, disputeId)
 
-	err := k.Disputes.Set(ctx, dispute.DisputeId, dispute)
+	err = k.Disputes.Set(ctx, dispute.DisputeId, dispute)
 	if err != nil {
 		return err
 	}
