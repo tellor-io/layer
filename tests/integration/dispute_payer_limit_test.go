@@ -118,8 +118,9 @@ func (s *IntegrationTestSuite) TestLegacyPayerLimitMigration() {
 	s.Equal(team, params.TeamAddress)
 	s.Equal(uint64(7), params.MaxRoundOnePayers)
 
-	// Legacy disputes accept small top-ups and credit the offered amount even
-	// when staking rounds down the tokens collected.
+	// Legacy disputes accept small partial top-ups and credit the coins that
+	// actually unbonded when staking rounds down the tokens collected. A
+	// later from-bond fill of the remaining quote can still start voting.
 	newcomer := sample.AccAddressBytes()
 	selector := sample.AccAddressBytes()
 	s.delegate(newcomer, fx.vals[1], math.NewInt(2))
@@ -136,5 +137,6 @@ func (s *IntegrationTestSuite) TestLegacyPayerLimitMigration() {
 	stored, err := k.Disputes.Get(ctx, d.DisputeId)
 	s.Require().NoError(err)
 	s.Zero(stored.MaxRoundOnePayers)
-	s.Equal(d.FeeTotal.AddRaw(3), stored.FeeTotal)
+	s.Equal(d.FeeTotal.Add(receipt.Total), stored.FeeTotal)
+	s.Equal(receipt.Total, s.payerInfo(d.DisputeId, newcomer).Amount)
 }

@@ -120,8 +120,9 @@ func (s *IntegrationTestSuite) TestRoundOneBondAdmissionRejectsUnderbackedNomina
 		s.Equal(selectorStakeBefore[i], s.delegationTokens(selector, fx.vals[1]))
 	}
 
-	// Offering the nominal remainder now backs 1,010,103 loya, above the
-	// floor but still one loya short of opening voting.
+	// Offering the remaining quote is a from-bond fill. Collection backs
+	// 1,010,103 loya, one loya short of the remainder, so the dispute
+	// rewrites to the coins on hand and starts voting.
 	_, err = keeper.NewMsgServerImpl(s.Setup.Disputekeeper).AddFeeToDispute(s.Setup.Ctx, &disputetypes.MsgAddFeeToDispute{
 		Creator: bondSponsor.String(), DisputeId: dispute.DisputeId,
 		Amount: sdk.NewCoin(s.Setup.Denom, floor.AddRaw(2)), PayFromBond: true,
@@ -129,8 +130,12 @@ func (s *IntegrationTestSuite) TestRoundOneBondAdmissionRejectsUnderbackedNomina
 	s.Require().NoError(err)
 	stored, err = s.Setup.Disputekeeper.Disputes.Get(s.Setup.Ctx, dispute.DisputeId)
 	s.Require().NoError(err)
-	s.Equal(disputetypes.Prevote, stored.DisputeStatus)
-	s.Equal(quote.SubRaw(1), stored.FeeTotal)
+	rewritten := quote.SubRaw(1)
+	s.Equal(disputetypes.Voting, stored.DisputeStatus)
+	s.Equal(rewritten, stored.FeeTotal)
+	s.Equal(rewritten, stored.SlashAmount)
+	s.Equal(rewritten, stored.DisputeFee)
+	s.Equal(roundOneBurn(rewritten), stored.BurnAmount)
 	s.Equal(floor.AddRaw(1), s.payerInfo(dispute.DisputeId, bondSponsor).Amount)
 	receipt, err := s.Setup.Reporterkeeper.FeePaidFromStakeByPayer(s.Setup.Ctx, dispute.HashId, bondSponsor)
 	s.Require().NoError(err)

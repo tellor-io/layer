@@ -32,6 +32,26 @@ func (k Keeper) PayFromBond(ctx sdk.Context, reporterAddr sdk.AccAddress, fee sd
 	return k.reporterKeeper.FeefromReporterStake(ctx, reporterAddr, fee.Amount, hashId, isFirstRound)
 }
 
+// collectDisputeFee moves a dispute fee and returns the coins that arrived.
+// Account payments are exact. From-bond payments can unbond fewer loya than
+// requested because selector splits and staking Unbond both truncate.
+func (k Keeper) collectDisputeFee(ctx sdk.Context, proposer sdk.AccAddress, fee sdk.Coin, fromBond bool, hashId []byte, isFirstRound bool) (math.Int, error) {
+	if !fromBond {
+		if err := k.PayFromAccount(ctx, proposer, fee); err != nil {
+			return math.Int{}, err
+		}
+		return fee.Amount, nil
+	}
+	paid, err := k.reporterKeeper.FeeFromReporterStakeActual(ctx, proposer, fee.Amount, hashId, isFirstRound)
+	if err != nil {
+		return math.Int{}, err
+	}
+	if paid.IsNil() || !paid.IsPositive() || paid.GT(fee.Amount) {
+		return math.Int{}, fmt.Errorf("bonded dispute fee must collect between 1 and %s loya", fee.Amount)
+	}
+	return paid, nil
+}
+
 // Pay dispute fee
 func (k Keeper) PayDisputeFee(ctx sdk.Context, proposer sdk.AccAddress, fee sdk.Coin, fromBond bool, hashId []byte, isFirstRound bool) error {
 	if fromBond {
@@ -76,6 +96,32 @@ func (k Keeper) sendStakeReturnsToPools(ctx context.Context, bondedAmt, unbonded
 type roundPayer struct {
 	addr sdk.AccAddress
 	info types.PayerInfo
+}
+
+// rewriteRoundOneFeeToCollectedFill resizes a round-1 quote when a from-bond
+// fill collected less than the remaining quote because of share rounding.
+// FeeTotal and each payer Amount stay at the coins that arrived. Callers must
+// rewrite before slashing so SlashAndJailReporter escrows the collected total.
+func (k Keeper) rewriteRoundOneFeeToCollectedFill(ctx sdk.Context, dispute *types.Dispute, fromBondFillAttempt bool) {
+	if dispute.FeeTotal.Equal(dispute.SlashAmount) {
+		return
+	}
+	if !fromBondFillAttempt || !dispute.FeeTotal.LT(dispute.SlashAmount) {
+		return
+	}
+
+	quote := dispute.SlashAmount
+	dispute.SlashAmount = dispute.FeeTotal
+	dispute.DisputeFee = dispute.FeeTotal
+	dispute.BurnAmount = math.LegacyNewDecFromInt(dispute.DisputeFee).Mul(math.LegacyNewDec(1)).Quo(math.LegacyNewDec(20)).TruncateInt()
+
+	ctx.EventManager().EmitEvent(sdk.NewEvent(
+		"dispute_fee_rewritten",
+		sdk.NewAttribute("dispute_id", strconv.FormatUint(dispute.DisputeId, 10)),
+		sdk.NewAttribute("quote", quote.String()),
+		sdk.NewAttribute("collected", dispute.FeeTotal.String()),
+		sdk.NewAttribute("burn_amount", dispute.BurnAmount.String()),
+	))
 }
 
 // feeRoundingDust is the largest gap between escrowed slash and fee coins on

@@ -124,7 +124,7 @@ func BenchmarkAddFeeToDispute(b *testing.B) {
 		sdk.MustAccAddressFromBech32(dispute.InitialEvidence.Reporter),
 		dispute.InitialEvidence.Power,
 		uint64(0),
-		math.NewInt(10000000),
+		dispute.SlashAmount,
 		keeper.StakeSnapshotOf(dispute.InitialEvidence),
 		dispute.HashId).Return(nil).Maybe()
 	rk.On("JailReporter", ctx,
